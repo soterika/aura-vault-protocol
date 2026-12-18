@@ -298,3 +298,9 @@ Expose `total_shares()` as a read-only view. Off-chain monitoring scripts should
 ---
 
 *This report was produced as part of an internal security audit. It covers the contract source at the time of review. Any subsequent changes to the codebase should be re-audited before production deployment.*
+
+## Nightly Dependency Audit (#1513)
+
+- **Workflow run:** `https://github.com/soterika/aura-vault-protocol/actions/runs/45016827141`
+- **Status:** Blocked in this environment — `npm` and `cargo-audit` are not installed locally, and GitHub Actions artifacts cannot be downloaded from the sandbox.
+- **Next steps:** Download the `npm-audit-*` and `cargo-audit-*` artifacts from the workflow run above, then run `npm audit fix` (in `backend`, `frontend`, `mobile`, `contracts`) and `cargo update` / `cargo audit` (in `aura-vault`, `aura-migration`) to resolve the reported high/critical vulnerabilities.
