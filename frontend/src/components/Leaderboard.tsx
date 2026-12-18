@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import DataTable, { type ColumnDef } from "./DataTable";
 import { EmptyState } from "./EmptyState";
+import { stellarExpertAccountUrl } from "@/lib/explorerLinks";
 
 type Period = "all" | "30d" | "7d" | "24h";
 
@@ -17,6 +18,9 @@ interface LeaderboardRow {
 
 interface LeaderboardResponse {
   leaderboard: LeaderboardRow[];
+  currentUser?: LeaderboardRow | null;
+  totalShares?: string | number;
+  total_shares?: string | number;
   period: Period;
   generatedAt: string;
   total: number;
@@ -48,6 +52,13 @@ function medal(rank: number): string | null {
 
 function truncateAddress(address: string): string {
   return address.length > 12 ? `${address.slice(0, 5)}...${address.slice(-4)}` : address;
+}
+
+function formatSharePercent(shareBalance: string, totalShares: number): string {
+  if (!totalShares || totalShares <= 0) return "0.00%";
+  const pct = (Number(shareBalance) / totalShares) * 100;
+  if (!Number.isFinite(pct)) return "0.00%";
+  return `${pct.toFixed(2)}%`;
 }
 
 export function Leaderboard() {
@@ -111,6 +122,17 @@ export function Leaderboard() {
     return () => cancelAnimationFrame(frame);
   }, [data]);
 
+  const totalShares = useMemo(() => {
+    const raw = data?.total_shares ?? data?.totalShares;
+    if (raw !== undefined && raw !== null && Number(raw) > 0) return Number(raw);
+    return (data?.leaderboard ?? []).reduce((sum, row) => sum + (Number(row.shareBalance) || 0), 0);
+  }, [data]);
+
+  const currentUserRow = useMemo(() => {
+    if (!data) return null;
+    return data.currentUser ?? data.leaderboard.find((entry) => entry.isCurrentUser) ?? null;
+  }, [data]);
+
   const columns: ColumnDef<LeaderboardRow>[] = useMemo(() => [
     {
       id: "rank",
@@ -134,7 +156,22 @@ export function Leaderboard() {
       accessorKey: "userId",
       filterable: true,
       cellClassName: "font-mono text-zinc-600 dark:text-zinc-300",
-      cell: (entry) => truncateAddress(entry.userId),
+      cell: (entry) => (
+        <a
+          href={stellarExpertAccountUrl(entry.userId)}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1.5 underline decoration-zinc-300 underline-offset-2 hover:text-indigo-600 dark:decoration-zinc-700 dark:hover:text-indigo-400"
+          title={entry.userId}
+        >
+          <span>{truncateAddress(entry.userId)}</span>
+          {entry.isCurrentUser && (
+            <span className="rounded bg-indigo-100 px-1.5 py-0.5 font-sans text-xs font-medium text-indigo-700 dark:bg-indigo-900/60 dark:text-indigo-300">
+              You
+            </span>
+          )}
+        </a>
+      ),
     },
     {
       id: "shares",
@@ -144,6 +181,15 @@ export function Leaderboard() {
       align: "right",
       cellClassName: "font-medium tabular-nums",
       cell: (entry) => Number(entry.shareBalance).toLocaleString(undefined, { maximumFractionDigits: 4 }),
+    },
+    {
+      id: "sharePercent",
+      header: "% of Total",
+      accessorKey: "shareBalance",
+      sortable: true,
+      align: "right",
+      cellClassName: "tabular-nums text-zinc-600 dark:text-zinc-300",
+      cell: (entry) => formatSharePercent(entry.shareBalance, totalShares),
     },
     {
       id: "usdValue",
@@ -170,7 +216,7 @@ export function Leaderboard() {
         );
       },
     },
-  ], [animatedChanges]);
+  ], [animatedChanges, totalShares]);
 
   return (
     <section className="mx-auto w-full max-w-5xl px-4 py-10 sm:px-6" aria-labelledby="leaderboard-title">
@@ -197,7 +243,17 @@ export function Leaderboard() {
         {error ? (
           <div role="alert" className="p-8 text-center text-sm text-red-700 dark:text-red-300">{error}</div>
         ) : loading && !data ? (
-          <div role="status" className="p-8 text-center text-sm text-zinc-500">Loading leaderboard…</div>
+          <div role="status" aria-label="Loading leaderboard" className="divide-y divide-zinc-100 p-4 dark:divide-zinc-800">
+            {Array.from({ length: 6 }).map((_, idx) => (
+              <div key={idx} className="flex items-center justify-between gap-4 py-3.5 animate-pulse">
+                <div className="h-4 w-10 rounded bg-zinc-200 dark:bg-zinc-800" />
+                <div className="h-4 w-28 rounded bg-zinc-200 dark:bg-zinc-800" />
+                <div className="ml-auto h-4 w-20 rounded bg-zinc-200 dark:bg-zinc-800" />
+                <div className="h-4 w-16 rounded bg-zinc-200 dark:bg-zinc-800" />
+                <div className="h-4 w-16 rounded bg-zinc-200 dark:bg-zinc-800" />
+              </div>
+            ))}
+          </div>
         ) : data?.leaderboard.length ? (
           <>
           <div className="hidden overflow-x-auto sm:block">
@@ -214,10 +270,49 @@ export function Leaderboard() {
           </div>
           <ol className="divide-y divide-zinc-100 dark:divide-zinc-800 sm:hidden" aria-label="Leaderboard cards">
             {data.leaderboard.map((entry) => <li key={entry.userId} className={`p-4 ${entry.isCurrentUser ? "bg-indigo-50 dark:bg-indigo-950/40" : ""}`}>
-              <div className="flex items-center justify-between"><strong>#{entry.rank} · {truncateAddress(entry.userId)}</strong><span className={entry.rankChange && entry.rankChange > 0 ? "text-emerald-600" : entry.rankChange && entry.rankChange < 0 ? "text-rose-600" : "text-zinc-500"}>{entry.rankChange && entry.rankChange > 0 ? "▲" : entry.rankChange && entry.rankChange < 0 ? "▼" : "—"} {entry.rankChange === null ? "" : animatedChanges[entry.userId] ?? 0}</span></div>
-              <p className="mt-2 text-sm text-zinc-500">{Number(entry.shareBalance).toLocaleString(undefined, { maximumFractionDigits: 4 })} shares · ${Number(entry.usdValue).toLocaleString(undefined, { maximumFractionDigits: 2 })}</p>
+              <div className="flex items-center justify-between">
+                <strong className="flex items-center gap-1.5">
+                  <span>#{entry.rank} ·</span>
+                  <a
+                    href={stellarExpertAccountUrl(entry.userId)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-mono underline decoration-zinc-300 underline-offset-2 hover:text-indigo-600 dark:decoration-zinc-700 dark:hover:text-indigo-400"
+                  >
+                    {truncateAddress(entry.userId)}
+                  </a>
+                </strong>
+                <span className={entry.rankChange && entry.rankChange > 0 ? "text-emerald-600" : entry.rankChange && entry.rankChange < 0 ? "text-rose-600" : "text-zinc-500"}>{entry.rankChange && entry.rankChange > 0 ? "▲" : entry.rankChange && entry.rankChange < 0 ? "▼" : "—"} {entry.rankChange === null ? "" : animatedChanges[entry.userId] ?? 0}</span>
+              </div>
+              <p className="mt-2 text-sm text-zinc-500">{Number(entry.shareBalance).toLocaleString(undefined, { maximumFractionDigits: 4 })} shares ({formatSharePercent(entry.shareBalance, totalShares)}) · ${Number(entry.usdValue).toLocaleString(undefined, { maximumFractionDigits: 2 })}</p>
             </li>)}
           </ol>
+          {currentUserRow && (
+            <div
+              aria-label="Your leaderboard position"
+              className="flex flex-wrap items-center justify-between gap-2 border-t-2 border-indigo-200 bg-indigo-50 px-4 py-3 text-sm dark:border-indigo-800 dark:bg-indigo-950/40"
+            >
+              <div className="flex items-center gap-2 font-semibold">
+                <span>#{currentUserRow.rank}</span>
+                <a
+                  href={stellarExpertAccountUrl(currentUserRow.userId)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-mono underline decoration-indigo-300 underline-offset-2 hover:text-indigo-600 dark:decoration-indigo-700 dark:hover:text-indigo-300"
+                >
+                  {truncateAddress(currentUserRow.userId)}
+                </a>
+                <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-xs font-medium text-indigo-700 dark:bg-indigo-900/60 dark:text-indigo-300">
+                  You
+                </span>
+              </div>
+              <div className="flex items-center gap-4 tabular-nums text-zinc-700 dark:text-zinc-200">
+                <span>{Number(currentUserRow.shareBalance).toLocaleString(undefined, { maximumFractionDigits: 4 })} shares</span>
+                <span>{formatSharePercent(currentUserRow.shareBalance, totalShares)}</span>
+                <span>${Number(currentUserRow.usdValue).toLocaleString(undefined, { maximumFractionDigits: 2 })}</span>
+              </div>
+            </div>
+          )}
           </>
         ) : (
           <EmptyState variant="no-leaderboard" className="py-8" />

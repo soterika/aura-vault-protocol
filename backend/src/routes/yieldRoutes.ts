@@ -1,14 +1,103 @@
 import { Router, Request, Response } from 'express';
+import { z } from 'zod';
 import { createYieldService, YieldSource, VaultPosition } from '../services/yieldService.js';
 import { getLastRunStats, getRunHistory, isYieldWorkerRunning } from '../services/yieldWorker.js';
 import { parsePagination, paginateArray } from '../middleware/paginationMiddleware.js';
 import { INVALID_INPUT, INTERNAL_ERROR } from '../middleware/errorCodes.js';
 import { logger } from "../logger.js";
 import { getReadPool } from '../db.js';
+import { getRedis } from '../redis.js';
+import { config } from '../config/index.js';
 
 const yieldService = createYieldService();
 
 export const yieldRouter = Router();
+
+const MAX_APY_SNAPSHOT_ROWS = 8760;
+
+export const apyHistoryQuerySchema = z.object({
+  days: z.enum(['7', '30', '90']).default('30'),
+});
+
+/**
+ * Builds the SQL query for APY history snapshots.
+ * Aggregates to daily averages when days > 30, otherwise returns hourly snapshots.
+ */
+export function buildApyHistoryQuery(days: number): { sql: string; aggregated: boolean } {
+  const aggregated = days > 30;
+  const sql = aggregated
+    ? `SELECT date_trunc('day', snapshot_time) AS timestamp,
+              AVG(apy)::float8 AS apy
+       FROM apy_snapshots
+       WHERE snapshot_time >= NOW() - ($1::int * INTERVAL '1 day')
+       GROUP BY 1
+       ORDER BY 1 ASC
+       LIMIT ${MAX_APY_SNAPSHOT_ROWS}`
+    : `SELECT snapshot_time AS timestamp,
+              apy::float8 AS apy
+       FROM apy_snapshots
+       WHERE snapshot_time >= NOW() - ($1::int * INTERVAL '1 day')
+       ORDER BY snapshot_time ASC
+       LIMIT ${MAX_APY_SNAPSHOT_ROWS}`;
+  return { sql, aggregated };
+}
+
+yieldRouter.get('/apy-history', async (req: Request, res: Response): Promise<void> => {
+  const parsed = apyHistoryQuerySchema.safeParse(req.query);
+  if (!parsed.success) {
+    res.failure(INVALID_INPUT, 'days must be one of 7, 30, or 90', 400);
+    return;
+  }
+
+  const days = Number(parsed.data.days);
+  const cacheKey = `yield:apy-history:${days}`;
+
+  try {
+    const redis = getRedis();
+    if (redis) {
+      const cached = await redis.get(cacheKey);
+      if (cached) {
+        res.success(JSON.parse(cached));
+        return;
+      }
+    }
+  } catch (err) {
+    logger.warn({ err }, '[yield/apy-history] Redis cache read failed');
+  }
+
+  try {
+    const { sql } = buildApyHistoryQuery(days);
+    const { rows } = await getReadPool().query<{ timestamp: Date | string; apy: number }>(sql, [days]);
+
+    const to = new Date();
+    const from = new Date(to.getTime() - days * 24 * 60 * 60 * 1000);
+    const payload = {
+      snapshots: rows.map((row) => ({
+        timestamp: row.timestamp instanceof Date ? row.timestamp.toISOString() : String(row.timestamp),
+        apy: Number(row.apy),
+      })),
+      period: {
+        from: from.toISOString(),
+        to: to.toISOString(),
+        days,
+      },
+    };
+
+    try {
+      const redis = getRedis();
+      if (redis) {
+        await redis.set(cacheKey, JSON.stringify(payload), 'EX', config.cache.apiTtl);
+      }
+    } catch (err) {
+      logger.warn({ err }, '[yield/apy-history] Redis cache write failed');
+    }
+
+    res.success(payload);
+  } catch (error) {
+    logger.error({ err: error }, '[yield/apy-history]');
+    res.failure(INTERNAL_ERROR, 'APY history is temporarily unavailable', 503);
+  }
+});
 
 yieldRouter.get('/history', async (req: Request, res: Response): Promise<void> => {
   const days = req.query.days === undefined ? 30 : Number(req.query.days);

@@ -29,11 +29,12 @@ import {
 export { VAULT_STATS_CACHE_NS };
 import { runCacheWarmup, getWarmupStatus } from "../services/cacheWarmup.js";
 import { getDbMetrics, getSlowQueryLog, dbMetricsPrometheusText } from "../services/dbMonitor.js";
-import { successResponse, errorResponse } from "../dto/index.js";
+import { successResponse, errorResponse, paginatedResponse } from "../dto/index.js";
 import { resolveVault } from "../services/vaultRegistryService.js";
 import { ipRateLimiter } from "../middleware/rateLimitMiddleware.js";
 import { logger } from "../logger.js";
-import { depositSimulateSchema } from "../types/schemas.js";
+import { depositSimulateSchema, stellarAddressSchema } from "../types/schemas.js";
+import { z } from "zod";
 import { getReadPool } from "../db.js";
 import { authenticate } from "../middleware/authMiddleware.js";
 
@@ -110,6 +111,108 @@ vaultRouter.get("/analytics/history", async (req: Request, res: Response): Promi
 
 /** Dedicated per-IP rate limiter for the public volume endpoint (30 req/min). */
 const volumeRateLimiter = ipRateLimiter({ capacity: 30, refillRate: 0.5 }, "rl:volume:ip");
+
+/** Dedicated per-IP rate limiter for the vault history endpoint (60 req/min). */
+const historyRateLimiter = ipRateLimiter({ capacity: 60, refillRate: 1 }, "rl:vault:history:ip");
+
+const vaultHistoryQuerySchema = z.object({
+  address: stellarAddressSchema,
+  type: z.enum(["deposit", "withdraw", "harvest"]).optional(),
+  from: z.string().refine((v) => !Number.isNaN(Date.parse(v)), "Invalid 'from' date").optional(),
+  to: z.string().refine((v) => !Number.isNaN(Date.parse(v)), "Invalid 'to' date").optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+});
+
+/**
+ * GET /api/v1/vault/history
+ *
+ * Paginated, filterable on-chain event history for a specific wallet address
+ * from the `contract_events` table. Rate-limited to 60 req/min per IP.
+ */
+vaultRouter.get(
+  "/history",
+  historyRateLimiter,
+  async (req: Request, res: Response): Promise<void> => {
+    const parsed = vaultHistoryQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json(
+        errorResponse(
+          "VALIDATION_ERROR",
+          parsed.error.issues[0]?.message ?? "Invalid query parameters",
+          parsed.error.issues,
+        ),
+      );
+      return;
+    }
+
+    const { address, type, from, to, page, pageSize } = parsed.data;
+    const offset = (page - 1) * pageSize;
+
+    try {
+      const pool = getReadPool();
+      const filterParams = [address, type ?? null, from ?? null, to ?? null];
+
+      const [countResult, rowsResult] = await Promise.all([
+        pool.query<{ total: string }>(
+          `SELECT COUNT(*)::text AS total
+           FROM contract_events
+           WHERE address = $1
+             AND ($2::text IS NULL OR event_type = $2)
+             AND ($3::timestamptz IS NULL OR created_at >= $3::timestamptz)
+             AND ($4::timestamptz IS NULL OR created_at <= $4::timestamptz)`,
+          filterParams,
+        ),
+        pool.query<{
+          id: string | number;
+          event_type: string;
+          amount: string | null;
+          shares: string | null;
+          value: Record<string, unknown> | null;
+          transaction_hash: string;
+          ledger_sequence: string | number;
+          created_at: Date | string;
+        }>(
+          `SELECT id,
+                  event_type,
+                  value->>'amount' AS amount,
+                  value->>'shares' AS shares,
+                  value,
+                  transaction_hash,
+                  ledger_sequence,
+                  created_at
+           FROM contract_events
+           WHERE address = $1
+             AND ($2::text IS NULL OR event_type = $2)
+             AND ($3::timestamptz IS NULL OR created_at >= $3::timestamptz)
+             AND ($4::timestamptz IS NULL OR created_at <= $4::timestamptz)
+           ORDER BY created_at DESC
+           LIMIT $5 OFFSET $6`,
+          [...filterParams, pageSize, offset],
+        ),
+      ]);
+
+      const total = Number(countResult.rows[0]?.total ?? 0);
+      const items = rowsResult.rows.map((row) => ({
+        id: String(row.id),
+        type: row.event_type,
+        amount: String(row.amount ?? row.value?.amount ?? "0"),
+        shares: String(row.shares ?? row.value?.shares ?? "0"),
+        txHash: row.transaction_hash,
+        ledger: Number(row.ledger_sequence),
+        timestamp:
+          row.created_at instanceof Date
+            ? row.created_at.toISOString()
+            : String(row.created_at),
+      }));
+
+      res.json(paginatedResponse(items, page, pageSize, total));
+    } catch (err) {
+      logger.error({ err }, "[vault/history] Failed to query contract_events");
+      res.status(500).json(errorResponse("INTERNAL_ERROR", "Failed to retrieve vault history"));
+    }
+  },
+);
 
 /** Stellar account address: 56 chars, starting with G. */
 const STELLAR_ADDRESS_RE = /^G[A-Z2-7]{55}$/;
