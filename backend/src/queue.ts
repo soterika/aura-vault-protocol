@@ -45,6 +45,29 @@ export interface TxJob {
 const MAX_ATTEMPTS = 3;
 const BASE_DELAY_MS = 1_000;
 const TICK_INTERVAL_MS = 500;
+const DEFAULT_COMPLETED_RETENTION_MS = Number(
+  process.env.QUEUE_COMPLETED_RETENTION_MS ?? 24 * 60 * 60 * 1000,
+);
+const DEFAULT_CLEANUP_BATCH_SIZE = Number(
+  process.env.QUEUE_CLEANUP_BATCH_SIZE ?? 100,
+);
+
+let completedRetentionMs = DEFAULT_COMPLETED_RETENTION_MS;
+let cleanupBatchSize = DEFAULT_CLEANUP_BATCH_SIZE;
+
+export interface RetentionConfig {
+  completedRetentionMs?: number;
+  cleanupBatchSize?: number;
+}
+
+export function configureRetention(config: RetentionConfig): void {
+  if (config.completedRetentionMs !== undefined) {
+    completedRetentionMs = Math.max(0, config.completedRetentionMs);
+  }
+  if (config.cleanupBatchSize !== undefined) {
+    cleanupBatchSize = Math.max(1, Math.floor(config.cleanupBatchSize));
+  }
+}
 
 // ---------------------------------------------------------------------------
 // In-memory stores
@@ -56,6 +79,13 @@ export const deadLetterQueue: string[] = [];
 
 // Scheduled retries: jobId -> earliest time it can be re-queued
 const retrySchedule = new Map<string, number>();
+
+// Lifetime counters (persist across completed-job pruning; reset by resetQueue)
+let lifetimeEnqueued = 0;
+let lifetimeCompleted = 0;
+let lifetimeFailed = 0;
+let lifetimeDead = 0;
+let lifetimePruned = 0;
 
 // ---------------------------------------------------------------------------
 // Processor
@@ -106,9 +136,14 @@ export function enqueue(data: TxJobData): TxJob {
   };
   jobs.set(job.id, job);
   waitingQueue.push(job.id);
+  lifetimeEnqueued += 1;
   return job;
 }
 
+/**
+ * Looks up a retained job by ID.
+ * Completed jobs that have been pruned after retention expiry return `undefined`.
+ */
 export function getJob(id: string): TxJob | undefined {
   return jobs.get(id);
 }
@@ -156,11 +191,13 @@ export async function tick(): Promise<void> {
   try {
     const result = await processor(job);
     update(job, { status: "completed", result });
+    lifetimeCompleted += 1;
     if (job.data.webhookUrl) {
       await fireWebhook(job.data.webhookUrl, { jobId: job.id, status: "completed", result });
     }
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
+    lifetimeFailed += 1;
     if (job.attempts < MAX_ATTEMPTS) {
       update(job, { status: "waiting", error });
       // Schedule retry with back-off
@@ -168,11 +205,14 @@ export async function tick(): Promise<void> {
     } else {
       update(job, { status: "dead", error });
       deadLetterQueue.push(job.id);
+      lifetimeDead += 1;
       if (job.data.webhookUrl) {
         await fireWebhook(job.data.webhookUrl, { jobId: job.id, status: "dead", error });
       }
     }
   }
+
+  pruneCompletedJobs();
 }
 
 // ---------------------------------------------------------------------------
@@ -199,6 +239,57 @@ export function resetQueue(): void {
   waitingQueue.length = 0;
   deadLetterQueue.length = 0;
   retrySchedule.clear();
+  completedRetentionMs = DEFAULT_COMPLETED_RETENTION_MS;
+  cleanupBatchSize = DEFAULT_CLEANUP_BATCH_SIZE;
+  lifetimeEnqueued = 0;
+  lifetimeCompleted = 0;
+  lifetimeFailed = 0;
+  lifetimeDead = 0;
+  lifetimePruned = 0;
+}
+
+// ---------------------------------------------------------------------------
+// Retention & Cleanup
+// ---------------------------------------------------------------------------
+
+export interface PruneOptions {
+  maxAgeMs?: number;
+  batchSize?: number;
+  now?: number;
+}
+
+export interface PruneResult {
+  pruned: number;
+  remainingCompleted: number;
+}
+
+/**
+ * Prunes expired `completed` jobs up to `batchSize`.
+ * Active, waiting/delayed, failed, and dead-letter jobs are never pruned.
+ * Expired completed jobs are removed from the in-memory store, so `getJob(id)`
+ * returns `undefined` for them afterward.
+ */
+export function pruneCompletedJobs(options: PruneOptions = {}): PruneResult {
+  const maxAgeMs = Math.max(0, options.maxAgeMs ?? completedRetentionMs);
+  const batchSize = Math.max(1, Math.floor(options.batchSize ?? cleanupBatchSize));
+  const now = options.now ?? Date.now();
+
+  let pruned = 0;
+  let remainingCompleted = 0;
+
+  for (const [id, job] of jobs) {
+    if (job.status !== "completed") continue;
+    const isExpired = now - job.updatedAt >= maxAgeMs;
+    if (isExpired && pruned < batchSize) {
+      jobs.delete(id);
+      pruned += 1;
+      lifetimePruned += 1;
+    } else {
+      remainingCompleted += 1;
+    }
+  }
+
+  return { pruned, remainingCompleted };
 }
 
 // ---------------------------------------------------------------------------
@@ -214,5 +305,12 @@ export function queueMetrics() {
     failed: all.filter((j) => j.status === "failed").length,
     dead: all.filter((j) => j.status === "dead").length,
     total: all.length,
+    lifetime: {
+      enqueued: lifetimeEnqueued,
+      completed: lifetimeCompleted,
+      failed: lifetimeFailed,
+      dead: lifetimeDead,
+      pruned: lifetimePruned,
+    },
   };
 }
