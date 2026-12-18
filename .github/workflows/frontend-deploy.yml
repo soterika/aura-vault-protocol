@@ -167,6 +167,11 @@ jobs:
             --id "${{ steps.invalidation.outputs.invalidation_id }}"
           echo "Invalidation complete ✅"
 
+      - name: Verify deployed frontend assets
+        run: python3 scripts/check-frontend-deployment.py "$DEPLOYMENT_URL" "$GITHUB_SHA"
+        env:
+          DEPLOYMENT_URL: https://staging.aura-vault.xyz
+
       - name: Check monthly invalidation cost
         run: |
           # CloudFront provides 1000 free invalidation paths/month; alert if approaching
@@ -272,6 +277,11 @@ jobs:
             --distribution-id "${{ secrets.PROD_CLOUDFRONT_DISTRIBUTION_ID }}" \
             --id "${{ steps.invalidation.outputs.invalidation_id }}"
           echo "Production invalidation complete ✅"
+
+      - name: Verify deployed frontend assets
+        run: python3 scripts/check-frontend-deployment.py "$DEPLOYMENT_URL" "$GITHUB_SHA"
+        env:
+          DEPLOYMENT_URL: https://app.aura-vault.xyz
 
       - name: Check monthly invalidation cost
         run: |
