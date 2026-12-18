@@ -257,6 +257,7 @@ async function attemptDelivery(
        WHERE id = $4`,
       [newAttempts, statusCode, error ?? `HTTP ${statusCode}`, delivery.id],
     );
+    await logDeliveryAudit(pool, delivery.id, webhook.id, delivery.event_type, "failed", newAttempts, statusCode, error);
     return;
   }
 
@@ -293,6 +294,33 @@ function postWebhook(url: string, body: string, headers: Record<string, string>)
     request.on("error", reject);
     request.end(body);
   });
+}
+
+async function logDeliveryAudit(
+  pool: ReturnType<typeof getWritePool>,
+  deliveryId: string,
+  webhookId: string,
+  eventType: string,
+  status: string,
+  attempts: number,
+  statusCode: number | null,
+  error: string | null,
+): Promise<void> {
+  try {
+    await pool.query(
+      `INSERT INTO audit_logs (actor, entity_type, entity_id, action, metadata)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [
+        "webhook-worker",
+        "webhook_delivery",
+        deliveryId,
+        `webhook.delivery.${status}`,
+        JSON.stringify({ webhookId, eventType, attempts, statusCode, error }),
+      ],
+    );
+  } catch (err) {
+    logger.warn({ err, deliveryId }, "[webhooks] Failed to write delivery audit log");
+  }
 }
 
 async function incrementFailures(pool: ReturnType<typeof getWritePool>, webhookId: string): Promise<number> {

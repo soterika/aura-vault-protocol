@@ -214,6 +214,7 @@ app.use("/metrics", metricsRouter);
 
 // ── A01 Broken Access Control: all protected routes use `authenticate` ────────
 app.use("/api/webhooks", authenticate, webhookRouter);
+app.use("/api/v1/webhooks", authenticate, webhookRouter);
 app.use("/api/email", emailRouter);
 app.use("/api/notifications/email", notificationRouter);
 app.use("/api/v1/user/portfolio", authenticate, portfolioRouter);

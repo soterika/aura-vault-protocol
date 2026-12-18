@@ -24,6 +24,7 @@ import { Registry, Counter, collectDefaultMetrics } from "prom-client";
 import { logger } from "../logger.js";
 import { getKeeperKeypair } from "./keeperKeypair.js";
 import { getWritePool } from "../db.js";
+import { enqueueEmail } from "./emailQueue.js";
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -205,7 +206,50 @@ async function executeHarvest(job: Job<HarvestJobPayload>): Promise<string> {
 
   harvestJobSuccessCounter.inc();
 
+  await notifyHarvestDepositors(vaultContractId, Number(job.data?.yieldUsd ?? 0), txHash);
+
   return txHash;
+}
+
+/**
+ * Checks depositor notification preferences and enqueues harvest email jobs
+ * for users with notify_on_harvest = true and yieldUsd >= harvest_threshold_usd.
+ */
+export async function notifyHarvestDepositors(
+  vaultContractId: string,
+  yieldUsd: number,
+  txHash: string,
+): Promise<number> {
+  const pool = getWritePool();
+  const result = await pool.query<{ user_id: string; harvest_threshold_usd: string | number }>(
+    `SELECT user_id, harvest_threshold_usd
+     FROM user_preferences
+     WHERE notify_on_harvest = TRUE AND harvest_threshold_usd <= $1`,
+    [yieldUsd],
+  );
+
+  const baseUrl = process.env.APP_URL ?? "https://app.auravault.io";
+  let enqueued = 0;
+
+  for (const row of result.rows) {
+    const unsubscribeUrl = `${baseUrl}/api/users/preferences?token=${encodeURIComponent(row.user_id)}`;
+    await enqueueEmail({
+      to: row.user_id,
+      subject: `Vault Harvest Completed ($${yieldUsd.toFixed(2)} yield)`,
+      template: "harvest-notification",
+      data: {
+        vaultContractId,
+        yieldUsd,
+        txHash,
+        unsubscribeUrl,
+        unsubscribeMethod: "PUT",
+        unsubscribeBody: { notify_on_harvest: false, token: row.user_id },
+      },
+    });
+    enqueued++;
+  }
+
+  return enqueued;
 }
 
 // ---------------------------------------------------------------------------
