@@ -69,12 +69,33 @@ export async function connectViaStellarWalletsKit(id: SupportedWalletId): Promis
   return { address, network: "TESTNET", usedFallback: true };
 }
 
+function isUserDeclinedError(cause: unknown): boolean {
+  if (cause === -4) return true;
+  if (typeof cause === "object" && cause !== null) {
+    const record = cause as { code?: unknown; message?: unknown };
+    if (record.code === -4 || record.code === "-4" || record.code === "USER_DECLINED") {
+      return true;
+    }
+    if (typeof record.message === "string" && /user declined/i.test(record.message)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export default function WalletConnect({ onConnected, onDisconnected }: { onConnected?: () => void; onDisconnected?: () => void } = {}) {
   const { address, network, connected, loading, error, setConnected, setDisconnected, setLoading, setError } = useWalletStore();
   const [wallet, setWallet] = useState<WalletState | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isReconnecting, setIsReconnecting] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
   const [installed, setInstalled] = useState<Record<SupportedWalletId, boolean>>({ freighter: false, lobstr: false, xbull: false });
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(null), 3000);
+    return () => clearTimeout(timer);
+  }, [toast]);
 
   useEffect(() => {
     setInstalled(detectInstalledWallets());
@@ -154,6 +175,11 @@ export default function WalletConnect({ onConnected, onDisconnected }: { onConne
       setIsModalOpen(false);
       onConnected?.();
     } catch (cause) {
+      if (isUserDeclinedError(cause)) {
+        setToast("Wallet connection cancelled");
+        setIsModalOpen(false);
+        return;
+      }
       setError(cause instanceof Error ? cause.message : "Could not connect wallet.");
     } finally {
       setLoading(false);
@@ -188,6 +214,7 @@ export default function WalletConnect({ onConnected, onDisconnected }: { onConne
     <>
       <div className="flex flex-col items-end gap-1">
         <button type="button" onClick={() => setIsModalOpen(true)} className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"><WalletIcon size={16} aria-hidden="true" />Connect Wallet<ChevronDown size={14} aria-hidden="true" /></button>
+        {toast && <span role="status" data-testid="wallet-cancelled-toast" className="max-w-xs text-right text-xs text-zinc-600 dark:text-zinc-300">{toast}</span>}
         {error && <span role="alert" className="max-w-xs text-right text-xs text-red-600">{error}</span>}
       </div>
       <WalletSelectionModal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} wallets={wallets} onSelectWallet={connectWallet} isConnecting={loading} connectingWalletId={null} errorMessage={error} />

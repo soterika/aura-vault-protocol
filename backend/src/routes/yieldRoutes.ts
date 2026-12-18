@@ -33,6 +33,29 @@ yieldRouter.get('/history', async (req: Request, res: Response): Promise<void> =
   }
 });
 
+yieldRouter.get('/apy-history', async (req: Request, res: Response): Promise<void> => {
+  const days = req.query.days === undefined ? 30 : Number(req.query.days);
+  if (!Number.isInteger(days) || days < 1 || days > 3650) {
+    res.failure(INVALID_INPUT, 'days must be an integer from 1 to 3650', 400);
+    return;
+  }
+  try {
+    const { rows } = await getReadPool().query(
+      `SELECT date_trunc('day', snapshot_time) AS date,
+              AVG(apy)::float8 AS apy
+       FROM apy_snapshots
+       WHERE snapshot_time >= NOW() - ($1::int * INTERVAL '1 day')
+       GROUP BY 1
+       ORDER BY 1 ASC`,
+      [days],
+    );
+    res.success({ history: rows, days });
+  } catch (error) {
+    logger.error({ err: error }, '[yield/apy-history]');
+    res.failure(INTERNAL_ERROR, 'APY history is temporarily unavailable', 503);
+  }
+});
+
 yieldRouter.post('/calculate', async (req: Request, res: Response): Promise<void> => {
   const { positions, sources, calcDate } = req.body as {
     positions: VaultPosition[];
