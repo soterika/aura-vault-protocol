@@ -3214,6 +3214,7 @@ impl AuraVault {
     /// Read-only view; no authorisation required. Gas-efficient: reads a
     /// single instance-storage entry.
     pub fn total_assets(env: Env) -> i128 {
+        bump_instance(&env);
         get_total_deposited(&env).saturating_sub(storage::unvested_yield(&env))
     }
 
@@ -3351,6 +3352,7 @@ impl AuraVault {
     /// - `env` — Soroban execution environment.
     /// - `address` — The Stellar account address to query.
     pub fn balance_of(env: Env, address: Address) -> i128 {
+        bump_instance(&env);
         get_balance(&env, &address)
     }
 

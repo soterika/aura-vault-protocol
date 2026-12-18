@@ -4,6 +4,7 @@ import {
   cacheGet,
   cacheSet,
   cacheDel,
+  cacheGetDel,
   setAdd,
   setMembers,
   setDel,
@@ -114,18 +115,26 @@ export async function validateAccessToken(
   }
 }
 
+export class TokenReuseError extends Error {
+  readonly code = "TOKEN_REUSE";
+  constructor() {
+    super("Refresh token has already been used");
+    this.name = "TokenReuseError";
+  }
+}
+
 export async function refreshAccessToken(
   refreshToken: string
 ): Promise<TokenPair | null> {
-  const stored = await cacheGet<StoredRefresh>(NS.AUTH_REFRESH, refreshToken);
-  if (!stored) return null;
   try {
     verifyWithDualSecret(refreshToken);
   } catch {
     return null;
   }
-  // Rotate: delete old, issue new pair
-  await cacheDel(NS.AUTH_REFRESH, refreshToken);
+  const stored = await cacheGetDel<StoredRefresh>(NS.AUTH_REFRESH, refreshToken);
+  if (!stored) {
+    throw new TokenReuseError();
+  }
   return generateTokens(stored.userId, stored.deviceId, stored.tier);
 }
 
