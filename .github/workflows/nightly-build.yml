@@ -21,7 +21,7 @@ jobs:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-unknown-unknown
+          targets: wasm32v1-none
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -38,11 +38,11 @@ jobs:
       - name: Build Soroban contract Wasm
         id: vault
         if: ${{ !cancelled() }}
-        run: cargo build --manifest-path aura-vault/Cargo.toml --target wasm32-unknown-unknown --release
+        run: cargo build --manifest-path aura-vault/Cargo.toml --target wasm32v1-none --release
       - name: Build migration Wasm
         id: migration
         if: ${{ !cancelled() }}
-        run: cargo build --manifest-path aura-migration/Cargo.toml --target wasm32-unknown-unknown --release
+        run: cargo build --manifest-path aura-migration/Cargo.toml --target wasm32v1-none --release
       - name: Export deployable images
         run: docker save aura-vault-backend:nightly aura-vault-frontend:nightly -o nightly-images.tar
       - uses: actions/upload-artifact@v4
@@ -50,8 +50,8 @@ jobs:
           name: deployable-nightly-${{ github.run_number }}
           path: |
             nightly-images.tar
-            aura-vault/target/wasm32-unknown-unknown/release/*.wasm
-            aura-migration/target/wasm32-unknown-unknown/release/*.wasm
+            aura-vault/target/wasm32v1-none/release/*.wasm
+            aura-migration/target/wasm32v1-none/release/*.wasm
           if-no-files-found: error
           retention-days: 14
       - name: Write build summary

@@ -33,10 +33,12 @@ so the DevOps team can subscribe to that queue.
 
 `.github/workflows/terraform-drift-check.yml` runs daily at 06:00 UTC and can
 also be started manually. It runs refresh-only plans against staging and
-production, uploads the plan output, and creates or comments on one open issue
-per environment when it detects drift. Drift issues include a plan excerpt
-capped at 4,000 characters and carry `devops` and `infrastructure` labels. The
-workflow is report-only; it never applies a plan. It assumes the
+production, and reports only the environment and aggregate add/change/remove
+counts in the workflow summary, drift issues, and optional operations
+notification. Raw plan output is not published or uploaded. The workflow
+creates or comments on one open issue per environment when it detects drift;
+issues carry `devops` and `infrastructure` labels. The workflow is report-only;
+it never applies a plan. It assumes the
 `TF_CI_ROLE_ARN` GitHub Actions secret trusts the repository's OIDC provider.
 
 Comprehensive monitoring and alerting setup for Aura Vault Protocol production deployment.
