@@ -25,6 +25,7 @@ import {
   useState,
   useRef,
   useCallback,
+  useEffect,
   useId,
   type KeyboardEvent,
   type ChangeEvent,
@@ -58,11 +59,28 @@ export default function AddressPickerInput({
   const book                            = useAddressBook();
   const [open,        setOpen]          = useState(false);
   const [highlighted, setHighlighted]   = useState(-1);
+  const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
   const inputRef                        = useRef<HTMLInputElement>(null);
   const listRef                         = useRef<HTMLUListElement>(null);
   const genId                           = useId();
   const inputId                         = id ?? genId;
   const listboxId                       = `${inputId}-listbox`;
+
+  // Resolve currently selected address book entry (if any)
+  const selectedEntry = selectedEntryId
+    ? book.entries.find((e) => e.id === selectedEntryId) ?? null
+    : null;
+
+  // Require explicit reselection if a saved destination changes or disappears
+  useEffect(() => {
+    if (!selectedEntryId) return;
+    if (!selectedEntry || selectedEntry.address !== value) {
+      setSelectedEntryId(null);
+      if (value !== "") {
+        onChange("");
+      }
+    }
+  }, [selectedEntryId, selectedEntry, value, onChange]);
 
   // Filter entries by current input value
   const suggestions: AddressEntry[] = value.trim()
@@ -75,6 +93,7 @@ export default function AddressPickerInput({
 
   const handleChange = useCallback(
     (e: ChangeEvent<HTMLInputElement>) => {
+      setSelectedEntryId(null);
       onChange(e.target.value.trim());
       setOpen(true);
       setHighlighted(-1);
@@ -84,6 +103,7 @@ export default function AddressPickerInput({
 
   const handleSelect = useCallback(
     (entry: AddressEntry) => {
+      setSelectedEntryId(entry.id);
       onChange(entry.address);
       setOpen(false);
       setHighlighted(-1);
@@ -203,6 +223,16 @@ export default function AddressPickerInput({
           </button>
         )}
       </div>
+
+      {/* Selected contact alias */}
+      {selectedEntry && selectedEntry.address === value && (
+        <p
+          data-testid="selected-alias"
+          className="text-xs text-zinc-500 dark:text-zinc-400"
+        >
+          Selected: <span className="font-medium text-zinc-700 dark:text-zinc-200">{selectedEntry.label}</span>
+        </p>
+      )}
 
       {/* Error */}
       {error && (

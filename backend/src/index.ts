@@ -382,7 +382,7 @@ const server = app.listen(PORT, () => {
 
 async function shutdown(signal: string): Promise<void> {
   logger.info({ signal }, `[shutdown] received ${signal}`);
-  stopWorker();
+  await stopWorker();
   stopEmailWorker();
   stopUserExportWorker();
   stopYieldWorker();

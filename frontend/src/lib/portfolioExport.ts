@@ -44,6 +44,7 @@ export interface PortfolioExportSchema {
   exportedAt: string;       // ISO-8601
   walletAddress: string;
   network: "mainnet" | "testnet" | string;
+  filters?: Record<string, unknown>;
   position: PortfolioPosition;
   transactions: ExportTransaction[];
 }
@@ -140,14 +141,17 @@ export function exportPortfolioCsv(
 export function buildJsonExport(params: {
   walletAddress: string;
   network?: string;
+  filters?: Record<string, unknown>;
+  valuationTime?: string;
   position: PortfolioPosition;
   transactions: ExportTransaction[];
 }): PortfolioExportSchema {
   return {
     schemaVersion: "1.0",
-    exportedAt: new Date().toISOString(),
+    exportedAt: params.valuationTime ?? new Date().toISOString(),
     walletAddress: params.walletAddress,
     network: params.network ?? "mainnet",
+    ...(params.filters !== undefined ? { filters: params.filters } : {}),
     position: params.position,
     transactions: params.transactions,
   };
@@ -161,6 +165,8 @@ export function buildJsonExport(params: {
 export function exportPortfolioJson(params: {
   walletAddress: string;
   network?: string;
+  filters?: Record<string, unknown>;
+  valuationTime?: string;
   position: PortfolioPosition;
   transactions: ExportTransaction[];
 }): void {
@@ -182,10 +188,12 @@ export function exportPortfolio(
   params: {
     walletAddress: string;
     network?: string;
+    filters?: Record<string, unknown>;
+    valuationTime?: string;
     position: PortfolioPosition;
     transactions: ExportTransaction[];
   }
-): void {
+): void | Promise<void> {
   if (format === "csv") {
     exportPortfolioCsv(params.transactions, params.walletAddress);
   } else {
