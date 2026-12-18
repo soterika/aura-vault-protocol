@@ -5,6 +5,10 @@ on:
     - cron: "0 2 * * *"
   workflow_dispatch:
 
+concurrency:
+  group: nightly-build-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
   issues: write
@@ -71,7 +75,12 @@ jobs:
           script: |
             const title = `Nightly build failed (${new Date().toISOString().slice(0, 10)})`;
             const body = `The scheduled build failed. Review logs: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
-            const existing = await github.rest.issues.listForRepo({ ...context.repo, state: 'open' });
+            const existing = await github.rest.issues.listForRepo({
+              ...context.repo,
+              state: 'open',
+              labels: 'nightly-build-failure',
+              per_page: 100,
+            });
             if (!existing.data.some(issue => issue.title === title)) {
               await github.rest.issues.create({ ...context.repo, title, body, labels: ['nightly-build-failure'] });
             }
