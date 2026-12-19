@@ -69,7 +69,7 @@ validate_config() {
   [[ -z "${PGPASSWORD:-}"            ]] && log_error "PGPASSWORD is not set"            && errors=$((errors+1))
   [[ -z "${BACKUP_BUCKET:-}"         ]] && log_error "BACKUP_BUCKET is not set"         && errors=$((errors+1))
   [[ -z "${BACKUP_ENCRYPTION_KEY:-}" ]] && log_error "BACKUP_ENCRYPTION_KEY is not set" && errors=$((errors+1))
-  [[ $errors -gt 0 ]] && exit 1
+  if (( errors > 0 )); then exit 1; fi
 }
 
 check_dependencies() {
