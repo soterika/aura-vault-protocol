@@ -31,6 +31,17 @@ No critical findings remain open.
 
 ---
 
+## Dependency Audit Tracking (Issue #1716)
+
+- **Workflow**: [`.github/workflows/security-audit.yml`](.github/workflows/security-audit.yml)
+- **Run**: `50267121489` (`npm-audit` and `cargo-audit` failed)
+- **Scope**:
+  - `npm audit --audit-level=high` in `backend`, `frontend`, `mobile`, and `contracts`
+  - `cargo audit` in `aura-vault` and `aura-migration`
+- **Next Action**: Inspect the `npm-audit-*` and `cargo-audit-*` workflow artifacts from run `50267121489` in an environment with `gh`, `npm`, and `cargo-audit` access, then update the affected lockfiles (`package-lock.json` / `Cargo.lock`) or `Cargo.toml` / `package.json` constraints.
+
+---
+
 ## Scope
 
 ```
