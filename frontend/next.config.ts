@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { withSentryConfig } from "@sentry/nextjs/config";
 import createNextIntlPlugin from "next-intl/plugin";
 import { validatePublicConfig } from "./src/lib/publicConfig";
 
@@ -21,14 +22,6 @@ const withNextIntl = createNextIntlPlugin("./src/i18n/request.ts");
 const withBundleAnalyzer = process.env.ANALYZE === "true"
   ? require("@next/bundle-analyzer")({ enabled: true })
   : (config: NextConfig) => config;
-
-let withSentryConfig: (config: NextConfig, options: Record<string, unknown>) => NextConfig;
-try {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  withSentryConfig = require("@sentry/nextjs").withSentryConfig;
-} catch {
-  withSentryConfig = (config) => config;
-}
 
 const nextConfig: NextConfig = {
   compress: true,
@@ -60,8 +53,5 @@ const nextConfig: NextConfig = {
 export default withSentryConfig(withBundleAnalyzer(withNextIntl(nextConfig)), {
   silent: true,
   widenClientFileUpload: true,
-  hideSourceMaps: true,
-  autoInstrumentServerFunctions: true,
-  autoInstrumentMiddleware: true,
-  disableLogger: true,
+  sourcemaps: { deleteSourcemapsAfterUpload: true },
 });
