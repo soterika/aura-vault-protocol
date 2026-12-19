@@ -108,6 +108,85 @@ vaultRouter.get("/analytics/history", async (req: Request, res: Response): Promi
   }
 });
 
+/** Paginated transaction history from contract_events for /history page. */
+vaultRouter.get("/history", async (req: Request, res: Response): Promise<void> => {
+  const address = typeof req.query.address === "string" ? req.query.address.trim() : "";
+  const page = Math.max(1, Number.parseInt(String(req.query.page ?? "1"), 10) || 1);
+  const pageSize = Math.min(100, Math.max(1, Number.parseInt(String(req.query.pageSize ?? "25"), 10) || 25));
+  const startDate = typeof req.query.startDate === "string" ? req.query.startDate.trim() : "";
+  const endDate = typeof req.query.endDate === "string" ? req.query.endDate.trim() : "";
+  const sortByRaw = typeof req.query.sortBy === "string" ? req.query.sortBy : "timestamp";
+  const sortOrderRaw = typeof req.query.sortOrder === "string" ? req.query.sortOrder.toLowerCase() : "desc";
+
+  const sortColumns: Record<string, string> = {
+    timestamp: "timestamp",
+    date: "timestamp",
+    amount: "amount::numeric",
+    type: "event_type",
+    event_type: "event_type",
+  };
+  const orderCol = sortColumns[sortByRaw] ?? "timestamp";
+  const orderDir = sortOrderRaw === "asc" ? "ASC" : "DESC";
+
+  const conditions: string[] = [];
+  const params: unknown[] = [];
+
+  if (address) {
+    params.push(address);
+    conditions.push(`address = $${params.length}`);
+  }
+  if (startDate) {
+    params.push(startDate);
+    conditions.push(`timestamp >= $${params.length}::timestamptz`);
+  }
+  if (endDate) {
+    params.push(endDate);
+    conditions.push(`timestamp <= $${params.length}::timestamptz`);
+  }
+
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+  const offset = (page - 1) * pageSize;
+
+  try {
+    const pool = getReadPool();
+    const [countResult, rowsResult] = await Promise.all([
+      pool.query<{ total: number }>(
+        `SELECT COUNT(*)::int AS total FROM contract_events ${whereClause}`,
+        params,
+      ),
+      pool.query<{
+        id: number;
+        event_type: string;
+        address: string;
+        amount: string;
+        shares: string | null;
+        tx_hash: string;
+        timestamp: string;
+      }>(
+        `SELECT id, event_type, address, amount, shares, tx_hash, timestamp
+         FROM contract_events
+         ${whereClause}
+         ORDER BY ${orderCol} ${orderDir}
+         LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        [...params, pageSize, offset],
+      ),
+    ]);
+
+    const total = countResult.rows[0]?.total ?? 0;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+
+    res.json(
+      successResponse({
+        items: rowsResult.rows,
+        pagination: { page, pageSize, total, totalPages },
+      }),
+    );
+  } catch (error) {
+    logger.error({ error }, "[vault/history] failed to load transaction history");
+    res.status(503).json(errorResponse("HISTORY_UNAVAILABLE", "Transaction history is temporarily unavailable"));
+  }
+});
+
 /** Dedicated per-IP rate limiter for the public volume endpoint (30 req/min). */
 const volumeRateLimiter = ipRateLimiter({ capacity: 30, refillRate: 0.5 }, "rl:volume:ip");
 
