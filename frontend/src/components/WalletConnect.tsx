@@ -1,11 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import dynamic from "next/dynamic";
 import { ChevronDown, RefreshCw, Wallet as WalletIcon } from "lucide-react";
-import { WalletSelectionModal, type SupportedWalletId, type WalletInfo } from "./WalletSelectionModal";
+import type { SupportedWalletId, WalletInfo } from "./WalletSelectionModal";
 import { WalletLogo } from "./WalletLogo";
 import { useWalletStore } from "@/lib/walletStore";
 import { WalletDisconnectControl } from "@/components/WalletDisconnectControl";
+
+const WalletSelectionModal = dynamic(
+  () => import("./WalletSelectionModal").then((mod) => mod.WalletSelectionModal),
+  { ssr: false }
+);
 
 const STORAGE_KEY = "aura_wallet_state";
 const LAST_WALLET_KEY = "aura_last_wallet_type";
@@ -190,7 +196,9 @@ export default function WalletConnect({ onConnected, onDisconnected }: { onConne
         <button type="button" onClick={() => setIsModalOpen(true)} className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"><WalletIcon size={16} aria-hidden="true" />Connect Wallet<ChevronDown size={14} aria-hidden="true" /></button>
         {error && <span role="alert" className="max-w-xs text-right text-xs text-red-600">{error}</span>}
       </div>
-      <WalletSelectionModal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} wallets={wallets} onSelectWallet={connectWallet} isConnecting={loading} connectingWalletId={null} errorMessage={error} />
+      {isModalOpen && (
+        <WalletSelectionModal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} wallets={wallets} onSelectWallet={connectWallet} isConnecting={loading} connectingWalletId={null} errorMessage={error} />
+      )}
     </>
   );
 }
