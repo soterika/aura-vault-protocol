@@ -108,7 +108,25 @@ export async function validateAccessToken(
   const blacklisted = await cacheGet<true>(NS.AUTH_BLACKLIST, token);
   if (blacklisted) return null;
   try {
-    return verifyWithDualSecret(token) as TokenPayload;
+    const payload = verifyWithDualSecret(token) as TokenPayload & {
+      iat?: number;
+      type?: string;
+    };
+    if (payload.type === "refresh" || !payload.sub || !payload.sessionId) {
+      return null;
+    }
+    const revokedBefore = await cacheGet<number>(
+      NS.AUTH_BLACKLIST,
+      `revoked-before:${payload.sub}`
+    );
+    if (revokedBefore !== null && (payload.iat ?? 0) < revokedBefore) {
+      return null;
+    }
+    const sessions = (await setMembers(NS.AUTH_SESSIONS, payload.sub)) ?? [];
+    if (!sessions.includes(payload.sessionId)) {
+      return null;
+    }
+    return payload;
   } catch {
     return null;
   }
@@ -119,9 +137,21 @@ export async function refreshAccessToken(
 ): Promise<TokenPair | null> {
   const stored = await cacheGet<StoredRefresh>(NS.AUTH_REFRESH, refreshToken);
   if (!stored) return null;
+  let payload: { iat?: number };
   try {
-    verifyWithDualSecret(refreshToken);
+    payload = verifyWithDualSecret(refreshToken) as { iat?: number };
   } catch {
+    return null;
+  }
+  const revokedBefore = await cacheGet<number>(
+    NS.AUTH_BLACKLIST,
+    `revoked-before:${stored.userId}`
+  );
+  if (revokedBefore !== null && (payload.iat ?? 0) < revokedBefore) {
+    return null;
+  }
+  const sessions = (await setMembers(NS.AUTH_SESSIONS, stored.userId)) ?? [];
+  if (!sessions.includes(stored.sessionId)) {
     return null;
   }
   // Rotate: delete old, issue new pair
@@ -156,4 +186,10 @@ export async function getUserSessions(userId: string): Promise<string[]> {
 
 export async function revokeAllSessions(userId: string): Promise<void> {
   await setDel(NS.AUTH_SESSIONS, userId);
+  await cacheSet(
+    NS.AUTH_BLACKLIST,
+    `revoked-before:${userId}`,
+    Math.floor(Date.now() / 1000),
+    REFRESH_TOKEN_TTL
+  );
 }

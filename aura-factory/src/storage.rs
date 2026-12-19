@@ -16,6 +16,8 @@ pub enum DataKey {
     /// Per-token whitelist flag (instance storage).
     /// `DataKey::TokenWhitelisted(token_addr)` → `bool`
     TokenWhitelisted(Address),
+    /// SEP-41 fee token address used for deployment fees (instance storage).
+    FeeToken,
 }
 
 // ---------------------------------------------------------------------------
@@ -47,6 +49,14 @@ pub fn get_deployment_fee(env: &Env) -> i128 {
 
 pub fn set_deployment_fee(env: &Env, fee: i128) {
     env.storage().instance().set(&DataKey::DeploymentFee, &fee);
+}
+
+pub fn get_fee_token(env: &Env) -> Option<Address> {
+    env.storage().instance().get(&DataKey::FeeToken)
+}
+
+pub fn set_fee_token(env: &Env, fee_token: &Address) {
+    env.storage().instance().set(&DataKey::FeeToken, fee_token);
 }
 
 // ---------------------------------------------------------------------------
