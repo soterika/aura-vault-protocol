@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: backend-config
+  namespace: aura-vault
+data:
+  DB_HOST: "postgres.aura-vault.svc.cluster.local"
+  DB_PORT: "5432"
+  NODE_ENV: "production"
