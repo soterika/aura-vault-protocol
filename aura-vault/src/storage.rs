@@ -16,6 +16,14 @@ pub enum DataKey {
     MgmtFeeBps,
     TotalFeeCollected,
     LastMgmtFeeTime,
+    /// Whitelisted alternate yield-token addresses (Issue #48).
+    YieldToken(Address),
+    /// Active yield strategy contract address (optional).
+    Strategy,
+    /// Maximum basis points that may be withdrawn per ledger (rate-limit guard).
+    MaxWithdrawalBps,
+    /// Amount currently deployed to the active strategy (not held in vault).
+    StrategyDeployed,
 }
 
 pub const DAY_IN_LEDGERS: u32 = 17_280;
@@ -195,4 +203,50 @@ pub fn is_paused(env: &Env) -> bool {
 
 pub fn set_paused(env: &Env, paused: bool) {
     env.storage().instance().set(&DataKey::Paused, &paused);
+}
+
+// ---------------------------------------------------------------------------
+// Strategy helpers (instance storage)
+// ---------------------------------------------------------------------------
+
+/// Returns the amount currently deployed to the active strategy.
+/// When no strategy is active this is 0.
+pub fn get_strategy_deployed(env: &Env) -> i128 {
+    env.storage()
+        .instance()
+        .get(&DataKey::StrategyDeployed)
+        .unwrap_or(0)
+}
+
+pub fn set_strategy_deployed(env: &Env, val: i128) {
+    env.storage()
+        .instance()
+        .set(&DataKey::StrategyDeployed, &val);
+}
+
+pub fn get_strategy(env: &Env) -> Option<Address> {
+    env.storage().instance().get(&DataKey::Strategy)
+}
+
+pub fn set_strategy(env: &Env, addr: &Address) {
+    env.storage().instance().set(&DataKey::Strategy, addr);
+}
+
+// ---------------------------------------------------------------------------
+// Withdrawal rate-limit helpers (instance storage)
+// ---------------------------------------------------------------------------
+
+/// Maximum fraction of total_deposited that may leave the vault per ledger,
+/// expressed in basis points (10 000 = 100%).  0 means no limit.
+pub fn get_max_withdrawal_bps(env: &Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::MaxWithdrawalBps)
+        .unwrap_or(0)
+}
+
+pub fn set_max_withdrawal_bps(env: &Env, bps: u32) {
+    env.storage()
+        .instance()
+        .set(&DataKey::MaxWithdrawalBps, &bps);
 }
