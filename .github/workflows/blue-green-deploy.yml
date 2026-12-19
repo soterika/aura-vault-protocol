@@ -1,0 +1,157 @@
+name: Blue-Green Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        required: true
+        default: staging
+        type: choice
+        options: [staging, production]
+      image_tag:
+        description: Docker image tag to deploy (e.g. sha-abc1234)
+        required: true
+        type: string
+
+env:
+  AWS_REGION: us-east-1
+
+jobs:
+  build:
+    name: Build & Validate
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ steps.set.outputs.image_tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set image tag
+        id: set
+        run: echo "image_tag=${{ github.event.inputs.image_tag }}" >> "$GITHUB_OUTPUT"
+
+      - name: Validate scripts exist
+        run: |
+          test -x scripts/blue-green-deploy.sh || (echo "Missing scripts/blue-green-deploy.sh" && exit 1)
+          test -x scripts/smoke-test.sh        || (echo "Missing scripts/smoke-test.sh" && exit 1)
+
+  deploy-staging:
+    name: Deploy to Staging
+    runs-on: ubuntu-latest
+    needs: [build]
+    if: github.event.inputs.environment == 'staging' || github.event.inputs.environment == 'production'
+    environment:
+      name: staging
+      url: https://staging.aura-vault.xyz
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Configure kubeconfig
+        run: aws eks update-kubeconfig --name aura-vault-staging --region ${{ env.AWS_REGION }}
+
+      - name: Blue-green deploy to staging
+        run: |
+          bash scripts/blue-green-deploy.sh \
+            --image-tag "${{ needs.build.outputs.image_tag }}" \
+            --namespace aura-vault-staging \
+            --listener-arn "${{ secrets.STAGING_LISTENER_ARN }}" \
+            --blue-tg-arn "${{ secrets.STAGING_BLUE_TG_ARN }}" \
+            --green-tg-arn "${{ secrets.STAGING_GREEN_TG_ARN }}" \
+            --preview-host "preview.staging.aura-vault.xyz" \
+            --timeout 300
+
+  deploy-production:
+    name: Deploy to Production
+    runs-on: ubuntu-latest
+    # Runs when dispatched for production after build succeeds, even if deploy-staging is skipped.
+    # needs.deploy-staging.result is 'skipped' when environment == 'production' and the
+    # staging job's if-condition was false; we explicitly allow that here.
+    needs: [build, deploy-staging]
+    if: |
+      github.event.inputs.environment == 'production' &&
+      needs.build.result == 'success' &&
+      (needs.deploy-staging.result == 'success' || needs.deploy-staging.result == 'skipped')
+    environment:
+      name: production
+      url: https://app.aura-vault.xyz
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.PROD_AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.PROD_AWS_SECRET_ACCESS_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.PROD_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.PROD_AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Configure kubeconfig
+        run: aws eks update-kubeconfig --name aura-vault-production --region ${{ env.AWS_REGION }}
+
+      - name: Blue-green deploy to production
+        run: |
+          bash scripts/blue-green-deploy.sh \
+            --image-tag "${{ needs.build.outputs.image_tag }}" \
+            --namespace aura-vault-production \
+            --listener-arn "${{ secrets.PROD_LISTENER_ARN }}" \
+            --blue-tg-arn "${{ secrets.PROD_BLUE_TG_ARN }}" \
+            --green-tg-arn "${{ secrets.PROD_GREEN_TG_ARN }}" \
+            --preview-host "preview.aura-vault.xyz" \
+            --timeout 600
+
+  cleanup-old-slot-staging:
+    name: Cleanup old slot (staging)
+    runs-on: ubuntu-latest
+    needs: [deploy-staging]
+    if: needs.deploy-staging.result == 'success'
+    environment:
+      name: staging
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Configure kubeconfig
+        run: aws eks update-kubeconfig --name aura-vault-staging --region ${{ env.AWS_REGION }}
+
+      - name: Remove old slot
+        run: |
+          kubectl delete deployment -n aura-vault-staging -l slot=old --ignore-not-found=true
+
+  cleanup-old-slot-production:
+    name: Cleanup old slot (production)
+    runs-on: ubuntu-latest
+    needs: [deploy-production]
+    if: needs.deploy-production.result == 'success'
+    environment:
+      name: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.PROD_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.PROD_AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Configure kubeconfig
+        run: aws eks update-kubeconfig --name aura-vault-production --region ${{ env.AWS_REGION }}
+
+      - name: Remove old slot
+        run: |
+          kubectl delete deployment -n aura-vault-production -l slot=old --ignore-not-found=true
