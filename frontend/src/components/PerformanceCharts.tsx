@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Download, TrendingUp, Eye, EyeOff } from "lucide-react";
 import {
   Chart as ChartJS,
@@ -21,6 +21,8 @@ import {
   type TimePeriod,
   type PerformanceData,
 } from "../lib/performanceCharts";
+import { chartThemeFor } from "../lib/chartTheme";
+import { useTheme } from "./ThemeProvider";
 
 ChartJS.register(
   CategoryScale,
@@ -94,9 +96,14 @@ const PERIOD_DAYS: Record<TimePeriod, number> = {
 // ─── Component ───────────────────────────────────────────────────────────────
 
 export default function PerformanceCharts() {
+  const { resolvedTheme } = useTheme();
+  const chartTheme = chartThemeFor(resolvedTheme);
+
   const [period, setPeriod] = useState<TimePeriod>("1M");
   const [data, setData] = useState<PerformanceData | null>(null);
   const [loading, setLoading] = useState(false);
+  // True when /api/vault/performance failed and simulated data is rendered.
+  const [usingSimulatedData, setUsingSimulatedData] = useState(false);
   const [activeTab, setActiveTab] = useState<"balance" | "apy" | "yield">(
     "balance"
   );
@@ -105,6 +112,23 @@ export default function PerformanceCharts() {
   const chartRef = useRef(null);
 
   const timePeriods: TimePeriod[] = ["1D", "1W", "1M", "3M", "1Y", "All"];
+  const chartTabs = ["balance", "apy", "yield"] as const;
+
+  /** Arrow-key navigation for the chart tablist (WAI-ARIA tabs pattern). */
+  function onTablistKeyDown(e: ReactKeyboardEvent<HTMLButtonElement>) {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    e.preventDefault();
+    const tabs: Array<"balance" | "apy" | "yield"> = ["balance", "apy", "yield"];
+    const current = tabs.indexOf(activeTab);
+    const next =
+      e.key === "ArrowRight"
+        ? (current + 1) % tabs.length
+        : (current - 1 + tabs.length) % tabs.length;
+    setActiveTab(tabs[next]);
+    const nextTab = document.getElementById(`chart-tab-${tabs[next]}`);
+    nextTab?.focus();
+  }
+
 
   // Read wallet connection from localStorage (same key as WalletConnect.tsx)
   useEffect(() => {
@@ -142,11 +166,14 @@ export default function PerformanceCharts() {
       if (res.ok) {
         const result = await res.json();
         setData(result);
+        setUsingSimulatedData(false);
       } else {
         setData(generateMockData(p));
+        setUsingSimulatedData(true);
       }
     } catch {
       setData(generateMockData(p));
+      setUsingSimulatedData(true);
     } finally {
       setLoading(false);
     }
@@ -326,15 +353,15 @@ export default function PerformanceCharts() {
           filter: (item: { text: string }) =>
             item.text === "Deposit" || item.text === "Withdrawal",
           usePointStyle: true,
-          color: "rgba(100,100,100,0.9)",
+          color: chartTheme.legendColor,
         },
       },
       tooltip: {
-        backgroundColor: "rgba(0, 0, 0, 0.8)",
+        backgroundColor: chartTheme.tooltipBackgroundColor,
         padding: 12,
-        titleColor: "#fff",
-        bodyColor: "#fff",
-        borderColor: "rgba(255, 255, 255, 0.2)",
+        titleColor: chartTheme.tooltipTitleColor,
+        bodyColor: chartTheme.tooltipBodyColor,
+        borderColor: chartTheme.tooltipBorderColor,
         borderWidth: 1,
         displayColors: true,
         callbacks: {
@@ -374,10 +401,10 @@ export default function PerformanceCharts() {
         beginAtZero: false,
         grid: {
           drawBorder: false,
-          color: "rgba(0, 0, 0, 0.05)",
+          color: chartTheme.gridColor,
         },
         ticks: {
-          color: "rgba(0, 0, 0, 0.5)",
+          color: chartTheme.tickColor,
         },
       },
       x: {
@@ -385,7 +412,7 @@ export default function PerformanceCharts() {
           display: false,
         },
         ticks: {
-          color: "rgba(0, 0, 0, 0.5)",
+          color: chartTheme.tickColor,
         },
       },
     },
@@ -409,11 +436,11 @@ export default function PerformanceCharts() {
     plugins: {
       legend: { display: false },
       tooltip: {
-        backgroundColor: "rgba(0, 0, 0, 0.8)",
+        backgroundColor: chartTheme.tooltipBackgroundColor,
         padding: 12,
-        titleColor: "#fff",
-        bodyColor: "#fff",
-        borderColor: "rgba(255, 255, 255, 0.2)",
+        titleColor: chartTheme.tooltipTitleColor,
+        bodyColor: chartTheme.tooltipBodyColor,
+        borderColor: chartTheme.tooltipBorderColor,
         borderWidth: 1,
         displayColors: false,
         callbacks: {
@@ -433,16 +460,16 @@ export default function PerformanceCharts() {
         beginAtZero: false,
         grid: {
           drawBorder: false,
-          color: "rgba(0, 0, 0, 0.05)",
+          color: chartTheme.gridColor,
         },
         ticks: {
-          color: "rgba(0, 0, 0, 0.5)",
+          color: chartTheme.tickColor,
           callback: (val: number | string) => `${val}%`,
         },
       },
       x: {
         grid: { display: false },
-        ticks: { color: "rgba(0, 0, 0, 0.5)" },
+        ticks: { color: chartTheme.tickColor },
       },
     },
   };
@@ -470,6 +497,7 @@ export default function PerformanceCharts() {
           {walletConnected && activeTab === "balance" && (
             <button
               data-cy="toggle-markers-btn"
+              type="button"
               onClick={() => setShowMarkers((v) => !v)}
               aria-pressed={showMarkers}
               aria-label={
@@ -485,6 +513,7 @@ export default function PerformanceCharts() {
           )}
 
           <button
+            type="button"
             data-cy="export-csv-btn"
             onClick={downloadCSV}
             className="flex items-center gap-2 rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium hover:bg-zinc-50 dark:border-zinc-600 dark:hover:bg-zinc-800"
@@ -494,6 +523,18 @@ export default function PerformanceCharts() {
           </button>
         </div>
       </div>
+
+      {/* Fallback notice — live region announcing simulated data (issue #1736) */}
+      {usingSimulatedData && (
+        <p
+          role="status"
+          data-cy="performance-data-fallback-notice"
+          className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-300"
+        >
+          Live performance data is unavailable right now. The charts below show
+          simulated data for illustration only.
+        </p>
+      )}
 
       {/* Marker legend — shown when wallet connected and on balance tab */}
       {walletConnected && activeTab === "balance" && showMarkers && (
@@ -535,13 +576,18 @@ export default function PerformanceCharts() {
       {/* Time Period Selector */}
       <div
         data-cy="time-period-selector"
+        role="group"
+        aria-label="Time period"
         className="flex flex-wrap gap-2 mb-6 border-b border-zinc-200 dark:border-zinc-700 pb-4"
       >
         {timePeriods.map((p) => (
           <button
             key={p}
+            type="button"
             data-cy={`period-btn-${p}`}
             onClick={() => setPeriod(p)}
+            aria-pressed={period === p}
+            aria-label={`Show ${p} time period`}
             className={`px-3 py-1.5 text-sm font-medium rounded-lg transition-colors ${
               period === p
                 ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-black"
@@ -556,13 +602,22 @@ export default function PerformanceCharts() {
       {/* Chart Tabs */}
       <div
         data-cy="chart-tabs"
+        role="tablist"
+        aria-label="Chart view"
         className="flex flex-wrap gap-2 mb-6 border-b border-zinc-200 dark:border-zinc-700"
       >
-        {(["balance", "apy", "yield"] as const).map((tab) => (
+        {chartTabs.map((tab) => (
           <button
             key={tab}
+            type="button"
+            role="tab"
+            id={`chart-tab-${tab}`}
             data-cy={`tab-${tab}`}
             onClick={() => setActiveTab(tab)}
+            onKeyDown={onTablistKeyDown}
+            aria-selected={activeTab === tab}
+            aria-controls={`chart-panel-${tab}`}
+            tabIndex={activeTab === tab ? 0 : -1}
             className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${
               activeTab === tab
                 ? "border-zinc-900 text-zinc-900 dark:border-zinc-100 dark:text-zinc-100"
@@ -578,7 +633,14 @@ export default function PerformanceCharts() {
 
       {/* Charts */}
       {activeTab === "balance" && (
-        <div data-cy="balance-chart" className="h-96 relative">
+        <div
+          data-cy="balance-chart"
+          role="tabpanel"
+          id="chart-panel-balance"
+          aria-labelledby="chart-tab-balance"
+          tabIndex={0}
+          className="h-96 relative"
+        >
           {loading ? (
             <div className="absolute inset-0 bg-zinc-100 dark:bg-zinc-800 rounded-lg animate-pulse" />
           ) : (
@@ -593,7 +655,14 @@ export default function PerformanceCharts() {
       )}
 
       {activeTab === "apy" && (
-        <div data-cy="apy-chart" className="h-96 relative">
+        <div
+          data-cy="apy-chart"
+          role="tabpanel"
+          id="chart-panel-apy"
+          aria-labelledby="chart-tab-apy"
+          tabIndex={0}
+          className="h-96 relative"
+        >
           {loading ? (
             <div className="absolute inset-0 bg-zinc-100 dark:bg-zinc-800 rounded-lg animate-pulse" />
           ) : (
@@ -608,7 +677,14 @@ export default function PerformanceCharts() {
       )}
 
       {activeTab === "yield" && (
-        <div data-cy="yield-breakdown" className="space-y-4">
+        <div
+          data-cy="yield-breakdown"
+          role="tabpanel"
+          id="chart-panel-yield"
+          aria-labelledby="chart-tab-yield"
+          tabIndex={0}
+          className="space-y-4"
+        >
           {data.yieldBreakdown.map((item, idx) => {
             const percentage = data.totalYield > 0 ? (item.amount / data.totalYield) * 100 : 0;
             const colors = ["bg-blue-600", "bg-emerald-600", "bg-violet-600"];
@@ -653,10 +729,9 @@ export default function PerformanceCharts() {
       {walletConnected && txEvents.length > 0 && (
         <ul className="sr-only" aria-label="Your transaction events on this chart">
           {txEvents.map((ev, i) => (
-            <li
-              key={i}
-              aria-label={`${ev.type === "deposit" ? "Deposit" : "Withdrawal"} of ${ev.amountLabel} on ${new Date(ev.timestamp).toLocaleString()}`}
-            />
+            <li key={i}>
+              {`${ev.type === "deposit" ? "Deposit" : "Withdrawal"} of ${ev.amountLabel} on ${new Date(ev.timestamp).toLocaleString()}`}
+            </li>
           ))}
         </ul>
       )}
