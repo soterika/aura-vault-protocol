@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useCallback, useRef } from "react";
+import { getVaultWsUrl } from "@/lib/wsUrl";
 import { HeroCard } from "./HeroCard";
 import { ApyCard, DepositorCountCard, LastHarvestCard } from "./MetricCards";
 import { UserPositionCard, type UserPosition } from "./UserPositionCard";
@@ -120,21 +121,20 @@ export function DashboardGrid() {
 
   /* ── WebSocket for live vault_update events ── */
   useEffect(() => {
-    const wsUrl =
-      typeof window !== "undefined"
-        ? (process.env.NEXT_PUBLIC_WS_URL ??
-          `ws://${window.location.host}/api/ws/vault`)
-        : null;
+    const wsUrl = getVaultWsUrl();
     if (!wsUrl) return;
 
-    let ws: WebSocket;
-    let reconnectTimer: ReturnType<typeof setTimeout>;
+    let disposed = false;
+    let ws: WebSocket | undefined;
+    let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 
     function connect() {
+      if (disposed) return;
       ws = new WebSocket(wsUrl!);
       wsRef.current = ws;
 
       ws.onmessage = (evt) => {
+        if (disposed) return;
         try {
           const msg = JSON.parse(evt.data as string);
           if (msg.type === "vault_update") {
@@ -159,14 +159,20 @@ export function DashboardGrid() {
       };
 
       ws.onclose = () => {
+        if (disposed) return;
         reconnectTimer = setTimeout(connect, 5000);
       };
     }
 
     connect();
     return () => {
-      ws?.close();
+      disposed = true;
       clearTimeout(reconnectTimer);
+      if (ws) {
+        ws.onclose = null;
+        ws.onmessage = null;
+        ws.close();
+      }
     };
   }, []);
 

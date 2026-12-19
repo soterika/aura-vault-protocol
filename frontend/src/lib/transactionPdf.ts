@@ -15,25 +15,57 @@ function pdfText(value: string): string {
     .replaceAll(")", "\\)");
 }
 
-function displayAmount(amount: string): string {
-  if (!/^\d+$/.test(amount)) return amount;
-  const raw = BigInt(amount);
-  const whole = raw / 10_000_000n;
-  const fraction = (raw % 10_000_000n).toString().padStart(7, "0");
-  return `${whole}.${fraction}`;
+const STROOPS_PER_UNIT = 10_000_000n;
+
+function formatStroops(stroops: bigint): string {
+  const negative = stroops < 0n;
+  const abs = negative ? -stroops : stroops;
+  const whole = abs / STROOPS_PER_UNIT;
+  const fraction = (abs % STROOPS_PER_UNIT).toString().padStart(7, "0");
+  return `${negative ? "-" : ""}${whole}.${fraction}`;
 }
 
-/** Create a compact, multi-page PDF using built-in Helvetica (no server or fonts). */
-export function downloadTransactionPdf(args: {
+export function parseAmountToStroops(amount: string): bigint {
+  const trimmed = amount.trim();
+  if (!trimmed) return 0n;
+  if (/^\d+$/.test(trimmed)) return BigInt(trimmed);
+
+  const normalized = trimmed.replace(/,/g, "");
+  const match = normalized.match(/^([+-]?\d+(?:\.\d+)?)/);
+  if (!match) return 0n;
+
+  const numStr = match[1];
+  const negative = numStr.startsWith("-");
+  const unsigned = numStr.replace(/^[+-]/, "");
+  const [wholePart, fracPart = ""] = unsigned.split(".");
+  const paddedFrac = fracPart.slice(0, 7).padEnd(7, "0");
+  const stroops = BigInt(wholePart) * STROOPS_PER_UNIT + BigInt(paddedFrac);
+  return negative ? -stroops : stroops;
+}
+
+function displayAmount(amount: string): string {
+  if (!/^\d+$/.test(amount)) return amount;
+  return formatStroops(BigInt(amount));
+}
+
+/** Build a compact, multi-page PDF document string using built-in Helvetica. */
+export function buildTransactionPdf(args: {
   transactions: PdfTransaction[];
   address: string;
   dateRange: string;
   generatedAt?: Date;
-}): void {
+}): string {
   const generatedAt = args.generatedAt ?? new Date();
-  const deposits = args.transactions.filter((tx) => tx.type === "deposit").reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
-  const withdrawals = args.transactions.filter((tx) => tx.type === "withdraw").reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
-  const yieldEarned = args.transactions.filter((tx) => tx.type === "harvest").reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
+  const confirmed = args.transactions.filter((tx) => tx.status === "confirmed");
+  const deposits = confirmed
+    .filter((tx) => tx.type === "deposit")
+    .reduce((sum, tx) => sum + parseAmountToStroops(tx.amount), 0n);
+  const withdrawals = confirmed
+    .filter((tx) => tx.type === "withdraw")
+    .reduce((sum, tx) => sum + parseAmountToStroops(tx.amount), 0n);
+  const yieldEarned = confirmed
+    .filter((tx) => tx.type === "harvest")
+    .reduce((sum, tx) => sum + parseAmountToStroops(tx.amount), 0n);
   const rowsPerPage = 34;
   const pages = Math.max(1, Math.ceil(args.transactions.length / rowsPerPage));
   const objects: string[] = [
@@ -53,7 +85,7 @@ export function downloadTransactionPdf(args: {
       [`Wallet: ${args.address || "Not connected"}`, 10, 724],
       [`Date range: ${args.dateRange || "All dates"}`, 10, 708],
       [`Generated: ${generatedAt.toLocaleString()}`, 10, 692],
-      [`Deposited: ${deposits.toFixed(7)}    Withdrawn: ${withdrawals.toFixed(7)}    Net yield: ${yieldEarned.toFixed(7)}`, 10, 668],
+      [`Deposited: ${formatStroops(deposits)}    Withdrawn: ${formatStroops(withdrawals)}    Net yield: ${formatStroops(yieldEarned)}`, 10, 668],
       ["Date                         Type       Amount          Status       Transaction hash", 9, 642],
     ] as Array<[string, number, number]>;
     const pageRows = args.transactions.slice(pageIndex * rowsPerPage, (pageIndex + 1) * rowsPerPage);
@@ -83,6 +115,18 @@ export function downloadTransactionPdf(args: {
   document += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
   for (const offset of offsets.slice(1)) document += `${String(offset).padStart(10, "0")} 00000 n \n`;
   document += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
+  return document;
+}
+
+/** Create a compact, multi-page PDF using built-in Helvetica (no server or fonts). */
+export function downloadTransactionPdf(args: {
+  transactions: PdfTransaction[];
+  address: string;
+  dateRange: string;
+  generatedAt?: Date;
+}): void {
+  const generatedAt = args.generatedAt ?? new Date();
+  const document = buildTransactionPdf({ ...args, generatedAt });
 
   const blob = new Blob([document], { type: "application/pdf" });
   const url = URL.createObjectURL(blob);

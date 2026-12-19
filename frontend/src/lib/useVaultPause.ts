@@ -17,6 +17,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { getVaultWsUrl } from "./wsUrl";
 
 export interface UseVaultPauseResult {
   isPaused: boolean | undefined;
@@ -128,19 +129,19 @@ export function useVaultPause(): UseVaultPauseResult {
 
   // ── WebSocket event-driven updates ───────────────────────────────────────
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    const wsUrl = getVaultWsUrl();
+    if (!wsUrl) return;
 
-    const wsUrl =
-      process.env.NEXT_PUBLIC_WS_URL ??
-      `ws://${window.location.host}/api/ws/vault`;
-
-    let ws: WebSocket;
-    let reconnectTimer: ReturnType<typeof setTimeout>;
+    let disposed = false;
+    let ws: WebSocket | undefined;
+    let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 
     function connect() {
-      ws = new WebSocket(wsUrl);
+      if (disposed) return;
+      ws = new WebSocket(wsUrl!);
 
       ws.onmessage = (evt) => {
+        if (disposed) return;
         try {
           const msg = JSON.parse(evt.data as string) as {
             type: string;
@@ -158,6 +159,7 @@ export function useVaultPause(): UseVaultPauseResult {
       };
 
       ws.onclose = () => {
+        if (disposed) return;
         // Reconnect after 5 s, matching the pattern used elsewhere in the app.
         reconnectTimer = setTimeout(connect, 5_000);
       };
@@ -166,8 +168,13 @@ export function useVaultPause(): UseVaultPauseResult {
     connect();
 
     return () => {
-      ws?.close();
+      disposed = true;
       clearTimeout(reconnectTimer);
+      if (ws) {
+        ws.onclose = null;
+        ws.onmessage = null;
+        ws.close();
+      }
     };
   }, []);
 
