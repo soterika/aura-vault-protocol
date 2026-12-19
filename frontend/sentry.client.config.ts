@@ -23,8 +23,8 @@ if (SENTRY_DSN) {
     // ── PII scrubbing ─────────────────────────────────────────────────────
     beforeSend(event) {
       // Strip sensitive breadcrumbs (private keys, seed phrases)
-      if (event.breadcrumbs?.values) {
-        event.breadcrumbs.values = event.breadcrumbs.values.map((crumb) => {
+      if (event.breadcrumbs) {
+        event.breadcrumbs = event.breadcrumbs.map((crumb) => {
           if (crumb.message) {
             crumb.message = redactSensitive(crumb.message);
           }
