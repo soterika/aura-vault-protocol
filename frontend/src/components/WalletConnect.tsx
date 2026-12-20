@@ -69,7 +69,7 @@ export async function connectViaStellarWalletsKit(id: SupportedWalletId): Promis
   return { address, network: "TESTNET", usedFallback: true };
 }
 
-export default function WalletConnect({ onConnected, onDisconnected }: { onConnected?: () => void; onDisconnected?: () => void } = {}) {
+export default function WalletConnect({ onConnected, onDisconnected, testSelectors = false }: { onConnected?: () => void; onDisconnected?: () => void; testSelectors?: boolean } = {}) {
   const { address, network, connected, loading, error, setConnected, setDisconnected, setLoading, setError } = useWalletStore();
   const [wallet, setWallet] = useState<WalletState | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -178,8 +178,8 @@ export default function WalletConnect({ onConnected, onDisconnected }: { onConne
   if (connected && address) {
     return (
       <div className="flex items-center gap-2">
-        <span className="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm" data-testid="active-wallet-indicator" title={`${network ?? "Stellar"} ${wallet?.type ?? "wallet"}`}><WalletLogo walletId={wallet?.type} size={16} />{truncateAddress(address)}</span>
-        <WalletDisconnectControl address={address} onConfirm={disconnect} />
+        <span className="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm" data-testid="active-wallet-indicator" data-cy={testSelectors ? "wallet-address" : undefined} title={`${network ?? "Stellar"} ${wallet?.type ?? "wallet"}`}><WalletLogo walletId={wallet?.type} size={16} /><span>{truncateAddress(address)}</span><span data-cy={testSelectors ? "network-badge" : undefined} className="rounded bg-zinc-100 px-1.5 py-0.5 text-xs dark:bg-zinc-800">{network ?? "Stellar"}</span></span>
+        <WalletDisconnectControl address={address} onConfirm={disconnect} testSelectors={testSelectors} />
       </div>
     );
   }
@@ -187,7 +187,7 @@ export default function WalletConnect({ onConnected, onDisconnected }: { onConne
   return (
     <>
       <div className="flex flex-col items-end gap-1">
-        <button type="button" onClick={() => setIsModalOpen(true)} className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"><WalletIcon size={16} aria-hidden="true" />Connect Wallet<ChevronDown size={14} aria-hidden="true" /></button>
+        <button data-cy={testSelectors ? "connect-wallet-btn" : undefined} type="button" onClick={() => setIsModalOpen(true)} className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"><WalletIcon size={16} aria-hidden="true" />Connect Wallet<ChevronDown size={14} aria-hidden="true" /></button>
         {error && <span role="alert" className="max-w-xs text-right text-xs text-red-600">{error}</span>}
       </div>
       <WalletSelectionModal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} wallets={wallets} onSelectWallet={connectWallet} isConnecting={loading} connectingWalletId={null} errorMessage={error} />

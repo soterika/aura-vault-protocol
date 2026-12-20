@@ -1,320 +1,158 @@
 "use client";
 
-/**
- * VaultActions (#478 update, #269 keyboard shortcuts update)
- *
- * Deposit / Withdraw action panel.
- * The Deposit button now uses <DepositButton> which shows:
- *   - Spinner while a deposit is pending
- *   - Checkmark on success (auto-resets after 2 s)
- *   - × on failure (auto-resets after 2 s)
- * #269: accepts an optional `externalModal` prop so that keyboard
- * shortcuts registered in a parent component can open a modal
- * without pointer interaction.
- * VaultActions — Issue #478 + #262
- * Issue #478: DepositButton shows spinner / checkmark / × states.
- * Issue #262: Accepts `initialAction` and `initialAmount` props so external
- *   deep-links (?action=deposit&amount=100) can pre-open the modal with a
- *   pre-filled amount. After the modal closes the caller's `onDeepLinkHandled`
- *   callback fires so the parent can strip the query params from the URL.
- */
-import { useState, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import TransactionModal from "./TransactionModal";
 import DepositButton, { type ButtonTxState } from "./DepositButton";
 import { useOnboarding } from "@/components/OnboardingChecklist";
+import { useWalletStore } from "@/lib/walletStore";
+import { useVaultPause } from "@/lib/useVaultPause";
 import type { DeepLinkAction } from "@/lib/useDeepLink";
-type Tab = "deposit" | "withdraw";
-interface VaultActionsProps {
-  /**
-   * When set by a parent (e.g. via keyboard shortcut), immediately opens
-   * the specified modal.  The parent is responsible for resetting this to
-   * `null` after the modal closes (via `onExternalModalClose`).
-   */
-  externalModal?: Tab | null;
-  /** Called after an externally-triggered modal has been closed. */
+
+type Tab = "deposit" | "withdraw" | "harvest";
+type ExternalModal = "deposit" | "withdraw" | null;
+type BalanceState =
+  | { address: null; status: "disconnected" }
+  | { address: string; status: "loading" | "error" }
+  | { address: string; status: "ready"; balance: string };
+
+export interface VaultActionsProps {
+  isPaused?: boolean;
+  externalModal?: ExternalModal;
   onExternalModalClose?: () => void;
+  initialAction?: DeepLinkAction | null;
+  initialAmount?: string | null;
+  onDeepLinkHandled?: () => void;
 }
+
 export default function VaultActions({
+  isPaused: isPausedProp,
   externalModal,
   onExternalModalClose,
-}: VaultActionsProps = {}) {
-type Tab = "deposit" | "withdraw" | "harvest";
-export default function VaultActions() {
-  const [tab, setTab] = useState<Tab>("deposit");
-  const [modal, setModal] = useState<Tab | null>(null);
-  const [balance, setBalance] = useState("1000");
-  const [depositState, setDepositState] = useState<ButtonTxState>("idle");
-  const [isPaused, setIsPaused] = useState(false);
-  const [sharePrice, setSharePrice] = useState("1.0");
-  const [sharePriceUpdatedAt, setSharePriceUpdatedAt] = useState<
-    number | undefined
-  >(undefined);
-interface Props {
-  /** Pre-open this modal type on first render (from deep-link). */
-  initialAction?: DeepLinkAction | null;
-  /** Pre-fill the amount input (from deep-link). */
-  initialAmount?: string | null;
-  /** Called once after the deep-link-triggered modal is closed so the parent
-   *  can remove the query params from the canonical URL. */
-  onDeepLinkHandled?: () => void;
   initialAction = null,
   initialAmount = null,
   onDeepLinkHandled,
-}: Props) {
-  const [tab,                setTab]                = useState<Tab>(initialAction ?? "deposit");
-  const [modal,              setModal]              = useState<Tab | null>(null);
-  const [balance,            setBalance]            = useState("1000");
-  const [depositState,       setDepositState]       = useState<ButtonTxState>("idle");
-  const [sharePrice,         setSharePrice]         = useState("1.0");
-  const [sharePriceUpdatedAt, setSPUpdatedAt]       = useState<number | undefined>(undefined);
+}: VaultActionsProps = {}) {
+  const [tab, setTab] = useState<Tab>(initialAction ?? "deposit");
+  const [modal, setModal] = useState<Tab | null>(null);
+  const address = useWalletStore((state) => state.connected ? state.address : null);
+  const [balanceState, setBalanceState] = useState<BalanceState>({ address: null, status: "disconnected" });
+  const [sharePrice, setSharePrice] = useState("1.0");
+  const [sharePriceUpdatedAt, setSharePriceUpdatedAt] = useState<number>();
+  const [depositState, setDepositState] = useState<ButtonTxState>("idle");
   const deepLinkFired = useRef(false);
   const { markComplete } = useOnboarding();
- * VaultActions
- * Deposit / Withdraw / Harvest action panel.
- * Pause integration: all action buttons are disabled when the vault is paused.
- * The component accepts an optional `isPaused` prop so the parent can pass down
- * the shared pause state (avoiding duplicate polls). If the prop is omitted the
- * component falls back to its own `useVaultPause` call.
-import { useState, useEffect, useCallback } from "react";
-import { useVaultPause } from "@/lib/useVaultPause";
-export interface VaultActionsProps {
-   * Optional: pass the vault pause state from a parent that already calls
-   * `useVaultPause`, so the hook is not duplicated. When omitted the component
-   * manages its own pause state.
-  isPaused?: boolean | undefined;
-export default function VaultActions({ isPaused: isPausedProp }: VaultActionsProps = {}) {
-  // Use the passed-in value when available, otherwise poll independently.
-  const { isPaused: isPausedLocal } = useVaultPause();
-  const isPaused = isPausedProp !== undefined ? isPausedProp : isPausedLocal;
-  const paused = isPaused === true;
-  const fetchBalance = useCallback(async () => {
+  const { isPaused: localPaused } = useVaultPause();
+  const paused = isPausedProp ?? localPaused;
+
+  const fetchBalance = useCallback(async (walletAddress: string, signal?: AbortSignal) => {
+    setBalanceState({ address: walletAddress, status: "loading" });
     try {
       const apiBase = process.env.NEXT_PUBLIC_API_URL ?? "";
-      const res = await fetch(`${apiBase}/api/vault/balance_of?address=mock`);
-      if (res.ok) {
-        const d = await res.json() as { balance?: string };
-        if (d?.balance) setBalance(d.balance);
+      const response = await fetch(
+        `${apiBase}/api/vault/balance_of?address=${encodeURIComponent(walletAddress)}`,
+        { signal },
+      );
+      if (!response.ok) throw new Error("Balance request failed");
+      const result: unknown = await response.json();
+      if (typeof result !== "object" || result === null || !("balance" in result)) {
+        throw new Error("Balance response is unavailable");
       }
+      const value = (result as { balance: unknown }).balance;
+      if (typeof value !== "string" && typeof value !== "number") {
+        throw new Error("Balance response is unavailable");
+      }
+      const nextBalance = String(value).trim();
+      if (!nextBalance || !Number.isFinite(Number(nextBalance)) || Number(nextBalance) < 0) {
+        throw new Error("Balance response is invalid");
+      }
+      if (signal?.aborted) return;
+      setBalanceState({ address: walletAddress, status: "ready", balance: nextBalance });
+      const data = result as { sharePrice?: string; share_price?: string; sharePriceUpdatedAt?: number; share_price_updated_at?: number };
+      const price = data.sharePrice ?? data.share_price;
+      if (price !== undefined) setSharePrice(price);
+      const updatedAt = data.sharePriceUpdatedAt ?? data.share_price_updated_at;
+      if (updatedAt !== undefined) setSharePriceUpdatedAt(updatedAt);
     } catch {
-      // Ignore — keep the existing balance
+      if (!signal?.aborted) setBalanceState({ address: walletAddress, status: "error" });
     }
   }, []);
 
-  // Fetch live balance
   useEffect(() => {
-    fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/vault/balance_of?address=mock`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-      .then((d: { balance?: string } | null) => {
-      })
-      .catch(() => {});
-  // Sync the internal modal state when the parent requests an open.
-    if (externalModal) {
-      if (externalModal === "deposit") {
-        setTab("deposit");
-        setDepositState("pending");
-      } else {
-        setTab("withdraw");
-      setModal(externalModal);
+    if (!address) {
+      setBalanceState({ address: null, status: "disconnected" });
+      return;
+    }
+    const controller = new AbortController();
+    void fetchBalance(address, controller.signal);
+    return () => controller.abort();
+  }, [address, fetchBalance]);
+
+  const balance = balanceState.status === "ready" && balanceState.address === address
+    ? balanceState.balance
+    : null;
+  const balanceLoading = Boolean(address) && (balanceState.address !== address || balanceState.status === "loading");
+  const balanceUnavailable = Boolean(address) && balanceState.address === address && balanceState.status === "error";
+  const balanceReady = Boolean(address) && balance !== null;
+
+  useEffect(() => {
+    if (!externalModal) return;
+    setTab(externalModal);
+    if (externalModal === "deposit") setDepositState("pending");
+    setModal(externalModal);
   }, [externalModal]);
-    const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "";
-    fetch(`${apiUrl}/api/vault/balance_of?address=mock`)
-    fetch(`${apiUrl}/api/vault/status`)
-        if (d?.paused !== undefined) setIsPaused(d.paused);
-        else if (d?.is_paused !== undefined) setIsPaused(d.is_paused);
-   * Called when TransactionModal closes.
-   * Accepts an optional outcome so we can animate the button.
-   * Signature matches TransactionModal's onClose prop: (outcome?) => void
-  function handleModalClose(type: Tab, outcome?: "success" | "error") {
-    setModal(null);
-    // Notify the parent that an externally-triggered modal has closed.
-    onExternalModalClose?.();
-  // Issue #262: open modal from deep-link on first render only
-    if (deepLinkFired.current) return;
-    if (!initialAction) return;
+
+  useEffect(() => {
+    if (deepLinkFired.current || !initialAction) return;
     deepLinkFired.current = true;
-    // Switch the visible tab to match the action
     setTab(initialAction);
-    // For deposit, drive the animated button state through pending
     if (initialAction === "deposit") setDepositState("pending");
     setModal(initialAction);
   }, [initialAction]);
-  // ── Handlers ──────────────────────────────────────────────────────────────
-    if (type === "deposit") {
-      markComplete("make_first_deposit");
-      if (outcome === "success") {
-        setDepositState("success");
-        setTimeout(() => setDepositState("idle"), 2000);
-      } else if (outcome === "error") {
-        setDepositState("error");
-        // Dismissed without completing
-        setDepositState("idle");
-    // Issue #262: notify parent to strip query params from the canonical URL.
-    // Only fires once — when the deep-link-triggered modal is closed.
-    if (deepLinkFired.current) {
-      onDeepLinkHandled?.();
-      // Reset so subsequent manual opens don't retrigger the callback
-      deepLinkFired.current = false;
-    void fetchBalance();
-  }, [fetchBalance]);
-  function handleModalClose() {
+
+  function handleOpenDeposit() {
+    if (paused) return;
+    setDepositState("pending");
+    setModal("deposit");
   }
 
-  // ── Disabled-button helper ─────────────────────────────────────────────
-  // When paused: cursor-not-allowed, reduced opacity, aria-disabled.
+  function handleModalClose(type: Tab, outcome?: "success" | "error") {
+    setModal(null);
+    if (type === "deposit") {
+      if (outcome === "success") {
+        markComplete("make_first_deposit");
+        setDepositState("success");
+        window.setTimeout(() => setDepositState("idle"), 2000);
+      } else if (outcome === "error") {
+        setDepositState("error");
+        window.setTimeout(() => setDepositState("idle"), 2000);
+      } else {
+        setDepositState("idle");
+      }
+    }
+    if (deepLinkFired.current) {
+      onDeepLinkHandled?.();
+      deepLinkFired.current = false;
+    }
+    if (externalModal) onExternalModalClose?.();
+    if (address) void fetchBalance(address);
+  }
 
-  const pausedClasses =
-    "opacity-50 cursor-not-allowed pointer-events-none";
-
-  const actionButtonBase =
-    "w-full rounded-lg py-2.5 text-sm font-semibold transition-colors";
-
-  const primaryButtonClasses = [
-    actionButtonBase,
-    "bg-zinc-900 text-white hover:bg-zinc-700",
-    "dark:bg-zinc-100 dark:text-black dark:hover:bg-zinc-300",
-    paused ? pausedClasses : "",
-  ]
-    .join(" ")
-    .trim();
-
-  // ── Render ────────────────────────────────────────────────────────────────
+  const buttonClass = "w-full rounded-lg py-2.5 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50";
+  const selectedClass = "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-black";
+  const unselectedClass = "border border-zinc-300 hover:bg-zinc-50 dark:border-zinc-600 dark:hover:bg-zinc-800";
 
   return (
-    <section
-      className="w-full rounded-xl border border-zinc-200 p-4 dark:border-zinc-700"
-      aria-label="Vault actions"
-    >
-      {/* Tabs */}
-      <div className="flex gap-2 mb-4" role="tablist" aria-label="Action type">
-        <button
-          role="tab"
-          aria-selected={tab === "deposit"}
-          data-cy="deposit-tab"
-          onClick={() => setTab("deposit")}
-          className={`flex-1 rounded-lg py-2 text-sm font-semibold transition-colors ${
-            tab === "deposit"
-              ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-black"
-              : "border border-zinc-300 hover:bg-zinc-50 dark:border-zinc-600 dark:hover:bg-zinc-800"
-          }`}
-        >
-          Deposit
-        </button>
-        <button
-          role="tab"
-          aria-selected={tab === "withdraw"}
-          data-cy="withdraw-tab"
-          onClick={() => setTab("withdraw")}
-          className={`flex-1 rounded-lg py-2 text-sm font-semibold transition-colors ${
-            tab === "withdraw"
-              ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-black"
-              : "border border-zinc-300 hover:bg-zinc-50 dark:border-zinc-600 dark:hover:bg-zinc-800"
-          }`}
-        >
-          Withdraw
-        </button>
-        <button
-          data-cy="harvest-tab"
-          onClick={() => setTab("harvest")}
-          className={`flex-1 rounded-lg py-2 text-sm font-semibold transition-colors ${
-            tab === "harvest"
-              ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-black"
-              : "border border-zinc-300 hover:bg-zinc-50 dark:border-zinc-600 dark:hover:bg-zinc-800"
-          }`}
-        >
-          Harvest
-        </button>
+    <section className="w-full rounded-xl border border-zinc-200 p-4 dark:border-zinc-700" aria-label="Vault actions">
+      <div className="mb-4 flex gap-2" role="tablist" aria-label="Action type">
+        {(["deposit", "withdraw", "harvest"] as const).map((action) => <button key={action} type="button" role={action === "harvest" ? undefined : "tab"} aria-selected={action === "harvest" ? undefined : tab === action} data-cy={`${action}-tab`} onClick={() => setTab(action)} className={`flex-1 rounded-lg py-2 text-sm font-semibold capitalize ${tab === action ? selectedClass : unselectedClass}`}>{action}</button>)}
       </div>
-
-      <p className="text-sm text-zinc-500 mb-4">
-        Balance:{" "}
-        <span
-          data-cy="vault-balance"
-          className="font-mono font-semibold text-zinc-800 dark:text-zinc-200"
-        >
-          {balance}
-        </span>
-      </p>
-
-      {/* Deposit tab */}
-      {tab === "deposit" && (
-        <DepositButton
-          data-cy="open-deposit-modal"
-          txState={depositState}
-          onClick={handleOpenDeposit}
-          disabled={isPaused || depositState === "pending"}
-          className="w-full"
-      {/* Pause notice — shown inside the panel in addition to the page-level banner */}
-      {paused && (
-        <p
-          className="mb-3 text-xs font-medium text-red-600 dark:text-red-400"
-          aria-live="polite"
-        >
-          Actions are disabled while the vault is paused.
-        </p>
-          {isPaused ? "Vault Paused" : "Deposit"}
-        </DepositButton>
-      )}
-
-          type="button"
-          disabled={paused}
-          aria-disabled={paused}
-          onClick={() => !paused && setModal("deposit")}
-          className={primaryButtonClasses}
-      {/* Withdraw tab */}
-      {tab === "withdraw" && (
-        <button
-          data-cy="open-withdraw-modal"
-          type="button"
-          disabled={paused}
-          aria-disabled={paused}
-          onClick={() => !paused && setModal("withdraw")}
-          className={primaryButtonClasses}
-        >
-          Withdraw
-        </button>
-      )}
-
-      {/* Modal — passes initialAmount so TransactionModal can pre-fill Step 1 */}
-      {/* Harvest tab */}
-      {tab === "harvest" && (
-          data-cy="open-harvest-modal"
-          onClick={() => setModal("harvest")}
-          className="w-full rounded-lg bg-zinc-900 py-2.5 text-sm font-semibold text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-black dark:hover:bg-zinc-300"
-      {/* Modal */}
-      {modal && (
-        <TransactionModal
-          type={modal}
-          balance={balance}
-          sharePrice={sharePrice}
-          sharePriceUpdatedAt={sharePriceUpdatedAt}
-          initialAmount={modal === initialAction ? (initialAmount ?? undefined) : undefined}
-          onClose={(outcome) => handleModalClose(modal, outcome)}
-          onClose={() => handleModalClose(modal)}
-      {/* Harvest — always visible in case the user switches tabs */}
-      <button
-        data-cy="open-harvest-modal"
-        type="button"
-        disabled={paused}
-        aria-disabled={paused}
-        onClick={() => !paused && setModal(null /* harvest handled separately */)}
-        className={[
-          actionButtonBase,
-          "mt-2 border border-zinc-300 hover:bg-zinc-50",
-          "dark:border-zinc-600 dark:hover:bg-zinc-800",
-          paused ? pausedClasses : "",
-        ]
-          .join(" ")
-          .trim()}
-      >
-        Harvest
-      </button>
-      {/* Modal */}
-      {modal && !paused && (
-          sharePrice="1.0"
-          onClose={handleModalClose}
-        />
-      )}
+      <p className="mb-4 text-sm text-zinc-500" aria-live="polite">Balance: <span data-cy="vault-balance" className="font-mono font-semibold text-zinc-800 dark:text-zinc-200">{!address ? "Connect wallet" : balanceLoading ? "Loading…" : balanceUnavailable ? "Unavailable" : balance}</span></p>
+      {balanceUnavailable && <button type="button" onClick={() => { if (address) void fetchBalance(address); }} className="mb-3 text-xs text-indigo-600 underline">Retry balance</button>}
+      {paused && <p className="mb-3 text-xs font-medium text-red-600 dark:text-red-400" aria-live="polite">Actions are disabled while the vault is paused.</p>}
+      {tab === "deposit" && <DepositButton data-cy="open-deposit-modal" txState={depositState} onClick={handleOpenDeposit} disabled={paused || !balanceReady} className="w-full">{paused ? "Vault Paused" : balanceLoading ? "Loading balance…" : balanceUnavailable ? "Balance unavailable" : !address ? "Connect Wallet" : "Deposit"}</DepositButton>}
+      {tab === "withdraw" && <button data-cy="open-withdraw-modal" type="button" disabled={paused || !balanceReady} aria-disabled={paused || !balanceReady} onClick={() => !paused && balanceReady && setModal("withdraw")} className={`${buttonClass} ${selectedClass}`}>Withdraw</button>}
+      {tab === "harvest" && <button data-cy="open-harvest-modal" type="button" disabled={paused || !balanceReady} aria-disabled={paused || !balanceReady} onClick={() => !paused && balanceReady && setModal("harvest")} className={`${buttonClass} ${selectedClass}`}>Harvest</button>}
+      {modal && !paused && balance !== null && <TransactionModal type={modal} balance={balance} sharePrice={sharePrice} sharePriceUpdatedAt={sharePriceUpdatedAt} initialAmount={modal === initialAction ? (initialAmount ?? undefined) : undefined} onClose={(outcome) => handleModalClose(modal, outcome)} />}
     </section>
   );
 }

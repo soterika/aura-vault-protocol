@@ -24,6 +24,7 @@ Cypress.Commands.add("connectWallet", () => {
 
 Cypress.Commands.add("disconnectWallet", () => {
   cy.get("[data-cy=disconnect-wallet-btn]").click();
+  cy.get("[data-cy=confirm-disconnect-btn]").click();
   cy.get("[data-cy=connect-wallet-btn]").should("be.visible");
 });
 

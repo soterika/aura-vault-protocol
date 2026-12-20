@@ -6,6 +6,7 @@ import { ThemeToggle } from "@/components/ThemeToggle";
 import { useWidgetLayout } from "@/lib/useWidgetLayout";
 import { AppearanceSettings } from "@/components/AppearanceSettings";
 import { PreferencesPanel } from "@/components/PreferencesPanel";
+import SharePriceAlertPanel from "@/components/SharePriceAlertPanel";
 
 interface Settings {
   slippageTolerance: number;

@@ -147,10 +147,12 @@ export default function YieldProjectionChart({
   const dispLower      = viewMode === "percentage" ? toPercent(lower)      : lower;
   const dispUpper      = viewMode === "percentage" ? toPercent(upper)      : upper;
 
-  const formatValue = (v: number) =>
-    viewMode === "percentage"
+  const formatValue = (v: number | null) => {
+    if (v === null) return "—";
+    return viewMode === "percentage"
       ? `${v >= 0 ? "+" : ""}${v.toFixed(2)}%`
       : `$${v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  };
 
   const finalValue    = dispProjection[dispProjection.length - 1] ?? 0;
   const finalLow      = dispLower[dispLower.length - 1] ?? 0;

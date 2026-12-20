@@ -20,6 +20,7 @@ import NavHeader from "@/components/NavHeader";
 import MobileBottomNav from "@/components/MobileBottomNav";
 import { FreighterNetworkBanner, FreighterNetworkProvider } from "@/components/FreighterNetworkBanner";
 import { NetworkStatusBanner } from "@/components/NetworkStatusBanner";
+import { OnboardingProvider } from "@/components/OnboardingChecklist";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -47,6 +48,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
           <AppearanceInitializer />
           <NextIntlClientProvider messages={messages}>
             <ToastProvider>
+              <OnboardingProvider>
               <NotificationProvider>
                 <FreighterNetworkProvider>
                   {configuredNetwork !== "mainnet" && <NetworkStatusBanner network={warningNetwork} />}
@@ -68,6 +70,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
                   <ServiceWorkerRegistration />
                 </FreighterNetworkProvider>
               </NotificationProvider>
+              </OnboardingProvider>
             </ToastProvider>
           </NextIntlClientProvider>
         </ThemeProvider>
