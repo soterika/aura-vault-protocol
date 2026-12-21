@@ -179,6 +179,7 @@ Reviewers must verify the changelog entry as part of the PR review.
 ## [Unreleased]
 
 ### Added
+- Added the Sentry SDK required by Next.js instrumentation (#1604).
 - **Python integration examples** (`docs/integration-python.md`) — executable REST authentication, vault stats, yield calculation, Soroban deposit submission, confirmation polling, and retry patterns.
 - **Multi-vault architecture decision record** (`docs/adr/ADR-003-multi-vault-factory-pattern.md`) — documents the current independent-instance deployment model and the trade-offs and risks of introducing an on-chain factory.
 - **Dependency audit coverage** — added mobile and Soroban lockfiles so CI can scan those dependency trees.
