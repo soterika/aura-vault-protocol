@@ -184,6 +184,7 @@ Reviewers must verify the changelog entry as part of the PR review.
 - **Dependency audit coverage** — added mobile and Soroban lockfiles so CI can scan those dependency trees.
 - **Changelog pull request check** — requires a `[Unreleased]` entry when backend or frontend code changes.
 - **Vault contract governance and operations** — multi-signature proposals, pause and circuit-breaker controls, storage/version inspection, migration guidance, and harvest economics documentation.
+- Restored the vault dashboard and its transaction controls (#1636).
 - **Backend API and operations** — vault statistics and history, authenticated transaction submission, admin audit and upgrade endpoints, webhook delivery, rate limits, and service health monitoring.
 - Updated frontend dependencies to address high-severity npm advisories and moved Solidity tooling to Hardhat 3.
 - **Frontend vault workflows** — dashboard and portfolio views, accessible transaction and wallet flows, responsive navigation, localization, and history exports.
