@@ -195,6 +195,7 @@ Reviewers must verify the changelog entry as part of the PR review.
 
 ### Changed
 - **Docker builds** use the application lockfiles and valid tags for pull-request images.
+- Install the Sentry SDK from the frontend lockfile during Docker builds (#1634).
 - **Backend dependency audit** — upgraded the Stellar SDK and compression and declared the queue dashboard, OpenAPI validation, and metrics dependencies.
 - **Stellar deployment instructions** — require Stellar CLI v21.3.0+, use the `stellar` command and `--source` identity syntax, and reject older CLI versions in deployment scripts.
 
