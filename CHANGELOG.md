@@ -199,6 +199,9 @@ Reviewers must verify the changelog entry as part of the PR review.
 - **Stellar deployment instructions** — require Stellar CLI v21.3.0+, use the `stellar` command and `--source` identity syntax, and reject older CLI versions in deployment scripts.
 
 ### Security
+### Fixed
+- Repaired malformed dashboard and transaction components that stopped the frontend image build (#1648).
+
 - Updated the backend Stellar SDK and compression dependencies to address nightly audit findings.
 
 ---
