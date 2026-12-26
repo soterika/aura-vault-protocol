@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import dns from 'dns/promises';
 import { getRedis } from '../redis.js';
 import { NS } from '../cache.js';
+import { getSecret } from '../secrets.js';
 import { EMAIL_TEMPLATES } from '../templates/emailTemplates.js';
 import type {
   EmailJob,
@@ -15,13 +16,13 @@ import type {
   DnsVerificationResult,
   EmailAttachment,
 } from '../types/email.js';
+import { logger } from "../logger.js";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 const FROM_ADDRESS = process.env.EMAIL_FROM || 'noreply@auravault.io';
 const FROM_NAME    = process.env.EMAIL_FROM_NAME || 'Aura Vault';
 const BASE_URL     = process.env.APP_BASE_URL || 'https://auravault.io';
-const UNSUB_SECRET = process.env.UNSUBSCRIBE_SECRET || 'aura-vault-unsub-dev-secret';
 
 // 1×1 transparent GIF — served by the open-tracking endpoint
 const TRACKING_GIF = Buffer.from(
@@ -68,7 +69,11 @@ function renderTemplate(
 // ─── Unsubscribe tokens ───────────────────────────────────────────────────────
 
 export function generateUnsubscribeToken(email: string): string {
-  const hmac = crypto.createHmac('sha256', UNSUB_SECRET).update(email).digest('hex');
+  const secret = process.env.UNSUBSCRIBE_SECRET;
+  if (!secret && process.env.NODE_ENV === 'production') {
+    throw new Error('UNSUBSCRIBE_SECRET is not loaded');
+  }
+  const hmac = crypto.createHmac('sha256', secret || 'local-dev-only').update(email).digest('hex');
   const encoded = Buffer.from(email).toString('base64url');
   return `${encoded}.${hmac}`;
 }
@@ -91,7 +96,10 @@ export function parseUnsubscribeToken(token: string): string | null {
     return null;
   }
 
-  const expected = crypto.createHmac('sha256', UNSUB_SECRET).update(email).digest('hex');
+  const secret = process.env.UNSUBSCRIBE_SECRET;
+  if (!secret && process.env.NODE_ENV === 'production') return null;
+
+  const expected = crypto.createHmac('sha256', secret || 'local-dev-only').update(email).digest('hex');
   try {
     if (!crypto.timingSafeEqual(Buffer.from(hmac, 'hex'), Buffer.from(expected, 'hex'))) {
       return null;
@@ -154,11 +162,10 @@ export { TRACKING_GIF };
 
 // ─── Provider abstraction ─────────────────────────────────────────────────────
 
-function initSendGrid(): void {
-  const key = process.env.SENDGRID_API_KEY;
+async function initSendGrid(): Promise<void> {
+  const key = await getSecret('SENDGRID_API_KEY');
   if (key) sgMail.setApiKey(key);
 }
-initSendGrid();
 
 async function sendViaSendGrid(msg: EmailMessage): Promise<string> {
   const [response] = await sgMail.send({
@@ -178,8 +185,10 @@ async function sendViaSendGrid(msg: EmailMessage): Promise<string> {
 }
 
 async function sendViaMailgun(msg: EmailMessage): Promise<string> {
-  const domain = process.env.MAILGUN_DOMAIN;
-  const apiKey = process.env.MAILGUN_API_KEY;
+  const [domain, apiKey] = await Promise.all([
+    getSecret('MAILGUN_DOMAIN'),
+    getSecret('MAILGUN_API_KEY'),
+  ]);
   if (!domain || !apiKey) throw new Error('Mailgun credentials not configured');
 
   const region = process.env.MAILGUN_REGION === 'eu' ? 'api.eu.mailgun.net' : 'api.mailgun.net';
@@ -223,6 +232,9 @@ function validateAttachments(attachments?: EmailAttachment[]): void {
 }
 
 export async function sendEmail(job: EmailJob): Promise<EmailResult> {
+  process.env.UNSUBSCRIBE_SECRET ??= await getSecret('UNSUBSCRIBE_SECRET');
+  await initSendGrid();
+
   const blocked = await isBlocked(job.to);
   if (blocked.blocked) {
     return { success: false, error: `Blocked: ${blocked.reason}` };
@@ -265,7 +277,7 @@ export async function sendEmail(job: EmailJob): Promise<EmailResult> {
         : await sendViaMailgun(msg);
       return { success: true, messageId, provider };
     } catch (err) {
-      console.error(`[Email] ${provider} failed:`, (err as Error).message);
+      logger.error({ err: (err as Error).message }, `[Email] ${provider} failed:`);
     }
   }
 

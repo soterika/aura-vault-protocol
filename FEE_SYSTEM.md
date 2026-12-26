@@ -3,12 +3,12 @@
 ## Overview
 
 Aura Vault implements a dual-fee model:
-- **Performance fees**: Collected on yield (10-20%)
+- **Performance fees**: Collected on yield (0-20%)
 - **Management fees**: Annual base fee (0-1%)
 
 ## Fee Types
 
-### Performance Fee (10-20%)
+### Performance Fee (0-20%)
 
 Collected when keepers inject yield into the vault.
 
@@ -25,7 +25,7 @@ yield_to_vault = yield - perf_fee
 
 ### Management Fee (0-1% annually)
 
-Annual fee accrued as percentage of total assets.
+The daily helper estimates a fee on total assets at an annual rate.
 
 **Formula**:
 ```
@@ -34,7 +34,36 @@ daily_fee = total_assets × mgmt_fee_bps / 10,000 / 365
 
 **Example** (0.5% annual management fee):
 - Total assets: 100,000 tokens
-- Daily fee: 100,000 × 50 / 10,000 / 365 = 0.137 tokens
+- Daily fee: 100,000 × 50 / 10,000 / 365 ≈ 1.37 tokens
+
+### Reconcile one day in base units
+
+Keep amounts in the token's smallest unit until display. One basis point is
+1/10,000. [Fee validation](aura-vault/src/fee.rs#L34-L43) accepts 0–100 bps
+annually for management and 0–2,000 bps for performance, inclusive. Each
+integer division truncates toward zero, so positive amounts round down.
+
+Assume 1,000,099 opening units, no deposits or withdrawals, one full day
+at 50 bps annually, then 10,003 units of gross yield at 1,500 bps.
+For a statement that books a daily charge before harvest, calculate as follows.
+
+| Step | Calculation in base units | Assets after step |
+| --- | --- | ---: |
+| [Annual estimate](aura-vault/src/fee.rs#L27-L31) on opening assets | 1,000,099 × 50 / 10,000 → 5,000 | 1,000,099 |
+| [One daily charge](aura-vault/src/fee.rs#L27-L31) | 5,000 / 365 → 13 | 1,000,086 |
+| [Performance fee](aura-vault/src/fee.rs#L14-L23) on gross yield alone | 10,003 × 1,500 / 10,000 → 1,500 | 1,000,086 |
+| [Credit net yield](aura-vault/src/lib.rs#L1860-L1873) | 1,000,086 + (10,003 − 1,500) | 1,008,589 |
+
+The daily helper divides by **365** despite its 365.25 comment. It takes
+no timestamps. The example assumes exactly one invocation. For 99 opening
+units at 50 bps even the annual estimate rounds to zero. For 6 units of
+yield at 1,500 bps the performance fee is 9,000 / 10,000 → 0.
+
+**Check the actual debit.** [Harvest](aura-vault/src/lib.rs#L1860-L1873)
+adds net yield and tracks the performance fee separately. It does not call
+the daily helper. Without a separate management debit, the same successful
+harvest closes at 1,000,099 + 8,503 = **1,008,602**. Do not subtract the
+13-unit estimate just because a day elapsed.
 
 ## Contract Functions
 
@@ -45,13 +74,13 @@ daily_fee = total_assets × mgmt_fee_bps / 10,000 / 365
 Set performance and management fee percentages.
 
 **Parameters**:
-- `perf_fee_bps`: Performance fee in basis points (1000-2000 for 10-20%)
+- `perf_fee_bps`: Performance fee in basis points (0-2000 for 0-20%)
 - `mgmt_fee_bps`: Management fee in basis points (0-100 for 0-1%)
 
 **Authorization**: Admin only
 
 **Validation**:
-- perf_fee_bps ∈ [1000, 2000]
+- perf_fee_bps ∈ [0, 2000]
 - mgmt_fee_bps ∈ [0, 100]
 
 **Example**:
@@ -268,7 +297,7 @@ cargo test --lib
 - ✅ Accurate within 0.01%
 - ✅ Transparent tracking (total_fees_collected)
 - ✅ No loss or duplication (atomic operations)
-- ✅ Performance fee: 10-20% range
+- ✅ Performance fee: 0-20% range
 - ✅ Management fee: 0-1% range
 
 ---

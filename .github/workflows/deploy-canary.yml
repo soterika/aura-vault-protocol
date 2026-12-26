@@ -1,186 +1,125 @@
-name: Deploy Canary
+name: Canary Deployment
 
 on:
   workflow_dispatch:
     inputs:
       environment:
         description: Target environment
-        required: true
-        default: staging
         type: choice
         options: [staging, production]
-      image_tag:
-        description: Docker image tag to deploy (e.g. sha-abc1234)
         required: true
+        default: staging
+      canary_ami_id:
+        description: Immutable AMI ID containing the release to deploy
         type: string
-      canary_weight:
-        description: Percentage of traffic to route to the canary (1-100)
-        required: false
-        default: "10"
-        type: string
+        required: true
 
-env:
-  AWS_REGION: us-east-1
-  TF_VERSION: "1.7.0"
+concurrency:
+  group: canary-deploy-${{ inputs.environment }}
+  cancel-in-progress: false
 
 jobs:
-  prepare:
-    name: Prepare deployment inputs
+  canary:
+    name: Canary rollout (${{ inputs.environment }})
     runs-on: ubuntu-latest
-    outputs:
-      tf_environment: ${{ steps.map-env.outputs.tf_environment }}
-      tfvars_file: ${{ steps.write-tfvars.outputs.tfvars_file }}
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: us-east-1
+      TF_VAR_canary_ami_id: ${{ inputs.canary_ami_id }}
+      ENVIRONMENT: ${{ inputs.environment }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      # Map GitHub Actions environment name to the Terraform variable value.
-      # terraform/variables.tf and terraform/rds.tf expect "prod" (not "production")
-      # to enable RDS deletion protection and final snapshots.
-      # The GitHub Actions environment: protection name is kept as-is ("production").
-      - name: Map environment to Terraform variable
-        id: map-env
-        run: |
-          INPUT_ENV="${{ github.event.inputs.environment }}"
-          if [[ "$INPUT_ENV" == "production" ]]; then
-            TF_ENV="prod"
-          else
-            TF_ENV="$INPUT_ENV"
-          fi
-          echo "tf_environment=$TF_ENV" >> "$GITHUB_OUTPUT"
-          echo "Mapped GitHub environment '$INPUT_ENV' -> Terraform environment '$TF_ENV'"
-
-      # Write the tfvars file once and persist it as a workflow artifact so
-      # the rollout step can consume it. No per-step EXIT trap is set here —
-      # the if: always() cleanup step (see below) is responsible for removal
-      # on both success and failure.
-      - name: Write canary tfvars
-        id: write-tfvars
-        run: |
-          TFVARS_FILE="terraform/canary-ci.tfvars"
-          cat > "$TFVARS_FILE" <<EOF
-          environment    = "${{ steps.map-env.outputs.tf_environment }}"
-          image_tag      = "${{ github.event.inputs.image_tag }}"
-          canary_weight  = ${{ github.event.inputs.canary_weight }}
-          aws_region     = "${{ env.AWS_REGION }}"
-          EOF
-          echo "tfvars_file=$TFVARS_FILE" >> "$GITHUB_OUTPUT"
-          echo "Wrote $TFVARS_FILE"
-          cat "$TFVARS_FILE"
-
-      - name: Upload tfvars artifact
-        uses: actions/upload-artifact@v4
+      - uses: aws-actions/configure-aws-credentials@v6
         with:
-          name: canary-tfvars-${{ github.run_id }}
-          path: terraform/canary-ci.tfvars
-          retention-days: 1
-
-  rollout:
-    name: Terraform canary rollout
-    runs-on: ubuntu-latest
-    needs: [prepare]
-    environment:
-      name: ${{ github.event.inputs.environment }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          role-to-assume: ${{ secrets.TF_CI_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
+          role-session-name: canary-${{ inputs.environment }}-${{ github.run_id }}
 
-      # Download the tfvars file written in the prepare job.
-      # It was never subject to a per-step EXIT trap, so it is intact.
-      - name: Download tfvars artifact
-        uses: actions/download-artifact@v4
+      - uses: hashicorp/setup-terraform@v4
         with:
-          name: canary-tfvars-${{ github.run_id }}
-          path: terraform/
+          terraform_version: "1.8.5"
 
-      - name: Setup Terraform
-        uses: hashicorp/setup-terraform@v3
-        with:
-          terraform_version: ${{ env.TF_VERSION }}
+      - name: Initialize infrastructure state
+        run: terraform -chdir=terraform init -input=false
 
-      - name: Terraform init
-        working-directory: terraform
-        run: terraform init -input=false
-
-      - name: Terraform plan
-        working-directory: terraform
+      - name: Prepare deployment inputs
+        env:
+          TERRAFORM_TFVARS: ${{ secrets.TERRAFORM_TFVARS }}
         run: |
-          TFVARS_FILE="canary-ci.tfvars"
-          echo "Using tfvars: $TFVARS_FILE"
-          cat "$TFVARS_FILE"
-          terraform plan \
-            -var-file="$TFVARS_FILE" \
-            -var="environment=${{ needs.prepare.outputs.tf_environment }}" \
-            -out=canary.tfplan \
-            -input=false
+          test -n "$TERRAFORM_TFVARS" || { echo "TERRAFORM_TFVARS environment secret is required" >&2; exit 1; }
+          umask 077
+          printf '%s\n' "$TERRAFORM_TFVARS" > terraform/canary-ci.tfvars
+          echo "TFVARS_FILE=$GITHUB_WORKSPACE/terraform/canary-ci.tfvars" >> "$GITHUB_ENV"
+          trap 'rm -f terraform/canary-ci.tfvars' EXIT
 
-      - name: Terraform apply
-        working-directory: terraform
-        run: terraform apply -auto-approve -input=false canary.tfplan
-
-  # This step always runs (success or failure) and is the sole cleanup path
-  # for terraform/canary-ci.tfvars — no per-step EXIT trap is used upstream.
-  cleanup-tfvars:
-    name: Cleanup canary tfvars
-    runs-on: ubuntu-latest
-    needs: [rollout]
-    if: always()
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Remove canary-ci.tfvars
+      - name: Deploy canary and promote by measured health
+        env:
+          TFVARS_FILE: ${{ github.workspace }}/terraform/canary-ci.tfvars
         run: |
-          if [[ -f terraform/canary-ci.tfvars ]]; then
-            rm -f terraform/canary-ci.tfvars
-            echo "Removed terraform/canary-ci.tfvars"
-          else
-            echo "terraform/canary-ci.tfvars not present (already clean)"
-          fi
+          set -euo pipefail
+          tf_apply() {
+            terraform -chdir=terraform apply -input=false -auto-approve \
+              -var-file="$TFVARS_FILE" \
+              -var="environment=$ENVIRONMENT" \
+              -var="canary_enabled=true" \
+              -var="canary_ami_id=$TF_VAR_canary_ami_id" \
+              -var="canary_weight=$1"
+          }
+          rollback() {
+            echo "Canary health threshold breached; routing all traffic back to stable."
+            terraform -chdir=terraform apply -input=false -auto-approve \
+              -var-file="$TFVARS_FILE" \
+              -var="environment=$ENVIRONMENT" \
+              -var="canary_enabled=true" \
+              -var="canary_ami_id=$TF_VAR_canary_ami_id" \
+              -var="canary_weight=0"
+          }
+          monitor() {
+            minutes="$1"
+            for ((minute=0; minute<minutes; minute++)); do
+              state=$(aws cloudwatch describe-alarms \
+                --alarm-names "$canary_alarm" \
+                --query 'MetricAlarms[0].StateValue' --output text)
+              echo "Canary error-rate alarm: ${state:-missing} ($((minute + 1))/$minutes minutes)"
+              if [[ "$state" == "ALARM" ]]; then return 1; fi
+              sleep 60
+            done
+          }
+          on_failure() {
+            status=$?
+            if [[ $status -ne 0 ]]; then rollback || echo "::error::Automatic rollback failed; restore canary_weight=0 with Terraform immediately."; fi
+            exit "$status"
+          }
+          trap on_failure ERR
 
-  rollback:
-    name: Automatic rollback on failure
-    runs-on: ubuntu-latest
-    needs: [prepare, rollout]
-    if: failure() && needs.rollout.result == 'failure'
-    environment:
-      name: ${{ github.event.inputs.environment }}
-    steps:
-      - uses: actions/checkout@v4
+          tf_apply 0
+          canary_tg=$(terraform -chdir=terraform output -raw canary_target_group_arn)
+          for attempt in {1..30}; do
+            healthy=$(aws elbv2 describe-target-health --target-group-arn "$canary_tg" \
+              --query 'length(TargetHealthDescriptions[?TargetHealth.State==`healthy`])' --output text)
+            if [[ "$healthy" -ge 2 ]]; then break; fi
+            if [[ "$attempt" -eq 30 ]]; then
+              echo "Canary ASG did not register two healthy targets within five minutes." >&2
+              exit 1
+            fi
+            sleep 10
+          done
+          tf_apply 5
+          canary_alarm=$(terraform -chdir=terraform output -raw canary_error_rate_alarm_name)
+          monitor 10
+          tf_apply 20
+          monitor 20
+          tf_apply 100
 
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ${{ env.AWS_REGION }}
+          echo "## Canary rollout complete" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Environment: $ENVIRONMENT" >> "$GITHUB_STEP_SUMMARY"
+          echo "- AMI: $TF_VAR_canary_ami_id" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Traffic promoted 5% → 20% → 100% after 30 minutes of healthy metrics." >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Download tfvars artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: canary-tfvars-${{ github.run_id }}
-          path: terraform/
-
-      - name: Setup Terraform
-        uses: hashicorp/setup-terraform@v3
-        with:
-          terraform_version: ${{ env.TF_VERSION }}
-
-      - name: Terraform init
-        working-directory: terraform
-        run: terraform init -input=false
-
-      - name: Rollback — restore previous state
-        working-directory: terraform
-        run: |
-          terraform apply \
-            -var-file="canary-ci.tfvars" \
-            -var="environment=${{ needs.prepare.outputs.tf_environment }}" \
-            -var="canary_weight=0" \
-            -auto-approve \
-            -input=false
-          echo "Rollback complete — canary weight reset to 0"
+      - name: Remove temporary Terraform inputs
+        if: always()
+        run: rm -f terraform/canary-ci.tfvars
