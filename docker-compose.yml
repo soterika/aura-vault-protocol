@@ -28,8 +28,8 @@ services:
   # ── Backend ─────────────────────────────────────────────────────
   backend:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: Dockerfile.backend
     container_name: aura-backend
     restart: unless-stopped
     ports:
@@ -42,6 +42,7 @@ services:
       - CACHE_DEFI_PRICE_TTL=${CACHE_DEFI_PRICE_TTL:-30}
       - CACHE_DEFI_POOL_TTL=${CACHE_DEFI_POOL_TTL:-60}
       - CACHE_API_TTL=${CACHE_API_TTL:-60}
+      - OTEL_EXPORTER_OTLP_ENDPOINT=${OTEL_EXPORTER_OTLP_ENDPOINT:-http://tempo:4318/v1/traces}
     depends_on:
       redis:
         condition: service_healthy
@@ -56,18 +57,18 @@ services:
   # ── Frontend ────────────────────────────────────────────────────
   frontend:
     build:
-      context: ./frontend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: Dockerfile.frontend
     container_name: aura-frontend
     restart: unless-stopped
     ports:
       - "3000:3000"
     environment:
-      - NODE_ENV=development
+      - NODE_ENV=production
       - NEXT_PUBLIC_SOROBAN_RPC_URL=${SOROBAN_RPC_URL:-https://soroban-testnet.stellar.org}
       - NEXT_PUBLIC_NETWORK_PASSPHRASE=${NETWORK_PASSPHRASE:-Test SDF Network ; September 2015}
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:3000/api/health"]
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -91,4 +92,5 @@ volumes:
 
 networks:
   aura-network:
+    name: aura-network
     driver: bridge

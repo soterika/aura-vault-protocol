@@ -10,6 +10,7 @@ import {
   getDeadLetterJobs,
   queueMetrics,
   setProcessor,
+  stopWorker,
   tick,
   resetQueue,
   deadLetterQueue,
@@ -191,6 +192,97 @@ describe("queueMetrics", () => {
     expect(queueMetrics().dead).toBe(1);
     expect(queueMetrics().completed).toBe(0);
   });
+
+  it("reports delayed and ready counts separately across retry deadlines", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+
+    // Empty queue
+    expect(queueMetrics()).toMatchObject({
+      waiting: 0,
+      ready: 0,
+      delayed: 0,
+      nextRetryInMs: null,
+    });
+
+    let shouldFail = true;
+    setProcessor(async () => {
+      if (shouldFail) throw new Error("transient");
+      return "ok";
+    });
+
+    // Enqueue two jobs: one will succeed on retry, one will exhaust retries
+    enqueue({ type: "deposit", walletAddress: "GA_READY", amount: "10" });
+    enqueue({ type: "claim", walletAddress: "GA_EXHAUST", amount: "20" });
+
+    // Before dispatch: both are ready, none delayed
+    expect(queueMetrics()).toMatchObject({
+      waiting: 2,
+      ready: 2,
+      delayed: 0,
+      nextRetryInMs: null,
+    });
+
+    // First attempt fails for job 1 -> delayed by 1000ms; job 2 still ready
+    await tick();
+    expect(queueMetrics()).toMatchObject({
+      waiting: 2,
+      ready: 1,
+      delayed: 1,
+      nextRetryInMs: 1_000,
+    });
+
+    // First attempt fails for job 2 -> both delayed by 1000ms
+    await tick();
+    expect(queueMetrics()).toMatchObject({
+      waiting: 2,
+      ready: 0,
+      delayed: 2,
+      nextRetryInMs: 1_000,
+    });
+
+    // Advance past first retry deadline (1000ms)
+    vi.advanceTimersByTime(1_000);
+    expect(queueMetrics()).toMatchObject({
+      waiting: 2,
+      ready: 2,
+      delayed: 0,
+      nextRetryInMs: null,
+    });
+
+    // Job 1 succeeds on 2nd attempt; job 2 fails 2nd attempt -> delayed by 2000ms
+    shouldFail = false;
+    await tick();
+    expect(queueMetrics()).toMatchObject({
+      waiting: 1,
+      ready: 1,
+      delayed: 0,
+      nextRetryInMs: null,
+      completed: 1,
+    });
+
+    shouldFail = true;
+    await tick();
+    expect(queueMetrics()).toMatchObject({
+      waiting: 1,
+      ready: 0,
+      delayed: 1,
+      nextRetryInMs: 2_000,
+      completed: 1,
+    });
+
+    // Advance past second retry deadline (2000ms) and exhaust job 2
+    vi.advanceTimersByTime(2_000);
+    await tick();
+    expect(queueMetrics()).toMatchObject({
+      waiting: 0,
+      ready: 0,
+      delayed: 0,
+      nextRetryInMs: null,
+      completed: 1,
+      dead: 1,
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -206,5 +298,70 @@ describe("throughput", () => {
 
     expect(queueMetrics().completed).toBe(1000);
     expect(queueMetrics().dead).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Graceful worker shutdown & drain (Issue #1666)
+// ---------------------------------------------------------------------------
+
+describe("stopWorker — graceful drain", () => {
+  it("awaits in-flight jobs to completion and prevents new waiting jobs from starting", async () => {
+    let resolveActive!: (val: string) => void;
+    setProcessor(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveActive = resolve;
+        }),
+    );
+
+    const activeJob = enqueue({ type: "deposit", walletAddress: "GA1", amount: "100" });
+    const waitingJob = enqueue({ type: "withdrawal", walletAddress: "GA2", amount: "50" });
+
+    // Start processing the first job
+    const tickPromise = tick();
+    expect(getJob(activeJob.id)?.status).toBe("active");
+
+    // Begin shutdown; repeated calls are safe and share the same drain promise
+    const shutdown1 = stopWorker(5_000);
+    const shutdown2 = stopWorker(5_000);
+
+    // New ticks after shutdown begins must not pick up waiting jobs
+    await tick();
+    expect(getJob(waitingJob.id)?.status).toBe("waiting");
+
+    // Complete the in-flight job
+    resolveActive("tx_done");
+    await tickPromise;
+
+    const [res1, res2] = await Promise.all([shutdown1, shutdown2]);
+    expect(res1).toEqual({ drained: true, unfinishedJobIds: [] });
+    expect(res2).toEqual({ drained: true, unfinishedJobIds: [] });
+    expect(getJob(activeJob.id)?.status).toBe("completed");
+    expect(getJob(waitingJob.id)?.status).toBe("waiting");
+  });
+
+  it("reports unfinished job IDs without payloads when the shutdown deadline expires", async () => {
+    let resolveActive!: (val: string) => void;
+    setProcessor(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveActive = resolve;
+        }),
+    );
+
+    const activeJob = enqueue({ type: "claim", walletAddress: "GA3", amount: "25" });
+    const tickPromise = tick();
+    expect(getJob(activeJob.id)?.status).toBe("active");
+
+    const result = await stopWorker(20);
+    expect(result).toEqual({
+      drained: false,
+      unfinishedJobIds: [activeJob.id],
+    });
+
+    // Clean up the deferred promise
+    resolveActive("tx_late");
+    await tickPromise;
   });
 });

@@ -1,19 +1,22 @@
 "use client";
 
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useState } from "react";
 
-type Theme = "light" | "dark" | "system";
+export type Theme = "light" | "dark" | "system";
 
 interface ThemeContextValue {
   theme: Theme;
   resolvedTheme: "light" | "dark";
-  setTheme: (t: Theme) => void;
+  setTheme: (theme: Theme) => void;
+  mounted: boolean;
 }
 
+const STORAGE_KEY = "aura-theme";
 const ThemeContext = createContext<ThemeContextValue>({
   theme: "system",
   resolvedTheme: "light",
-  setTheme: () => {},
+  setTheme: () => undefined,
+  mounted: false,
 });
 
 export function useTheme() {
@@ -23,39 +26,44 @@ export function useTheme() {
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [theme, setThemeState] = useState<Theme>("system");
   const [resolvedTheme, setResolvedTheme] = useState<"light" | "dark">("light");
+  const [mounted, setMounted] = useState(false);
 
-  // Read persisted preference once on mount
   useEffect(() => {
-    const stored = localStorage.getItem("aura_theme") as Theme | null;
-    if (stored === "light" || stored === "dark" || stored === "system") {
-      setThemeState(stored);
+    setMounted(true);
+    try {
+      const stored = localStorage.getItem(STORAGE_KEY);
+      if (stored === "light" || stored === "dark" || stored === "system") {
+        setThemeState(stored);
+      }
+    } catch {
+      // Use the system theme when browser storage is unavailable.
     }
   }, []);
 
-  // Apply class to <html> whenever theme or OS preference changes
   useEffect(() => {
-    const root = document.documentElement;
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
-
-    const apply = () => {
-      const resolved =
-        theme === "system" ? (mq.matches ? "dark" : "light") : theme;
-      root.classList.toggle("dark", resolved === "dark");
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const applyTheme = () => {
+      const resolved = theme === "system" ? (media.matches ? "dark" : "light") : theme;
       setResolvedTheme(resolved);
+      document.documentElement.classList.toggle("dark", resolved === "dark");
     };
 
-    apply();
-    mq.addEventListener("change", apply);
-    return () => mq.removeEventListener("change", apply);
+    applyTheme();
+    media.addEventListener("change", applyTheme);
+    return () => media.removeEventListener("change", applyTheme);
   }, [theme]);
 
-  const setTheme = (t: Theme) => {
-    setThemeState(t);
-    localStorage.setItem("aura_theme", t);
-  };
+  const setTheme = useCallback((next: Theme) => {
+    setThemeState(next);
+    try {
+      localStorage.setItem(STORAGE_KEY, next);
+    } catch {
+      // The selection remains active for this page even if it cannot be saved.
+    }
+  }, []);
 
   return (
-    <ThemeContext.Provider value={{ theme, resolvedTheme, setTheme }}>
+    <ThemeContext.Provider value={{ theme, resolvedTheme, setTheme, mounted }}>
       {children}
     </ThemeContext.Provider>
   );

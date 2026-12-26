@@ -3,6 +3,8 @@ kind: NetworkPolicy
 metadata:
   name: backend-network-policy
   namespace: aura-vault
+  labels:
+    app: backend
 spec:
   podSelector:
     matchLabels:
@@ -14,10 +16,20 @@ spec:
     - from:
         - podSelector:
             matchLabels:
-              app: ingress-nginx
+              app: frontend
+        - namespaceSelector:
+            matchLabels:
+              name: kube-system
       ports:
         - protocol: TCP
-          port: 3000
+          port: 3001
+    - from:
+        - podSelector:
+            matchLabels:
+              app: prometheus
+      ports:
+        - protocol: TCP
+          port: 3001
   egress:
     - to:
         - podSelector:
@@ -33,10 +45,10 @@ spec:
       ports:
         - protocol: TCP
           port: 6379
-    # DNS
-    - to: []
+    - to:
+        - namespaceSelector: {}
       ports:
-        - protocol: UDP
-          port: 53
         - protocol: TCP
+          port: 53
+        - protocol: UDP
           port: 53
