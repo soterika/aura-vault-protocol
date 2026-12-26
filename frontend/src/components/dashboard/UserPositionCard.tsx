@@ -90,7 +90,7 @@ export function UserPositionCard({ position, isLoading }: UserPositionCardProps)
 
   useEffect(() => {
     if (!position || perSecond <= 0) return;
-    let timer: ReturnType<typeof setInterval> | undefined;
+    let timer: number | undefined;
     const updateTimer = () => {
       if (document.visibilityState === "visible") {
         if (!timer) timer = window.setInterval(() => setAccrued((amount) => amount + perSecond), 1000);

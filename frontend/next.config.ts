@@ -25,7 +25,7 @@ const withBundleAnalyzer = process.env.ANALYZE === "true"
 let withSentryConfig: (config: NextConfig, options: Record<string, unknown>) => NextConfig;
 try {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  withSentryConfig = require("@sentry/nextjs").withSentryConfig;
+  withSentryConfig = require("@sentry/nextjs/config").withSentryConfig;
 } catch {
   withSentryConfig = (config) => config;
 }

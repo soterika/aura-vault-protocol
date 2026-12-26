@@ -59,10 +59,11 @@ export function PwaInstallPrompt() {
   }, []);
 
   if (!visible || !installEvent) return null;
+  const activeInstallEvent = installEvent;
 
   async function install() {
-    await installEvent.prompt();
-    const choice = await installEvent.userChoice;
+    await activeInstallEvent.prompt();
+    const choice = await activeInstallEvent.userChoice;
     setVisible(false);
     if (choice.outcome === "accepted") setInstallEvent(null);
   }

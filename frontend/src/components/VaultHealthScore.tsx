@@ -26,7 +26,7 @@ export default function VaultHealthScore({
       </span>
       <span className="text-xs text-zinc-500 uppercase tracking-wide">
         Health Score
+      </span>
     </div>
   );
-export default function VaultHealthScore() { return null; }
-export { VaultHealthScore };
+}

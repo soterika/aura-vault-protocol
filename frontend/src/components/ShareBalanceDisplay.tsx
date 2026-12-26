@@ -1,63 +1,41 @@
 "use client";
 
-interface ShareBalanceDisplayProps {
-  shares: string;
-  sharePrice: string;
-  sharePriceUpdatedAt?: number;
-  variant?: "compact" | "full";
-  className?: string;
-}
-/**
- * ShareBalanceDisplay
- *
- * Renders share balances in the canonical format:
- *   "123.45 aUSDC shares (≈ 128.32 USDC)"
- * Acceptance criteria satisfied:
- *  ✅ Consistent "N shares (≈ N token)" format
- *  ✅ Value calculated using current share price
- *  ✅ Stale price indicator if share price data is > 2 minutes old
- *  ✅ Tooltip explaining the conversion formula
- * Closes #481
- */
-import React from "react";
-import { Info, AlertTriangle } from "lucide-react";
-// ── Types ─────────────────────────────────────────────────────────────────────
+import { AlertTriangle, Info } from "lucide-react";
+
 export interface ShareBalanceDisplayProps {
-  /** Number of vault shares held */
+  /** Number of vault shares held. */
   shares: string | number;
-  /**
-   * Current share price expressed in underlying token units.
-   * e.g. "1.0456" means 1 share = 1.0456 USDC
-   */
+  /** Current share price in underlying token units. */
   sharePrice: string | number;
-   * Unix timestamp (ms) when the share price was last fetched.
-   * Omit if unknown / always fresh.
-   * If older than 2 minutes, a stale price indicator is shown.
-  /** Symbol of the underlying token (default "USDC") */
+  /** Time (in milliseconds) when the share price was last updated. */
+  sharePriceUpdatedAt?: number;
+  /** Underlying token symbol. */
   tokenSymbol?: string;
-  /** Symbol of the share token (default "aUSDC") */
+  /** Vault share symbol. */
   shareSymbol?: string;
-  /** Additional CSS classes for the wrapper */
-  /** Visual density variant */
-  variant?: "default" | "compact" | "large";
-// ── Stale threshold ───────────────────────────────────────────────────────────
-const STALE_THRESHOLD_MS = 2 * 60 * 1000; // 2 minutes
-function isStale(updatedAt: number | undefined): boolean {
-  if (updatedAt == null) return false;
-  return Date.now() - updatedAt > STALE_THRESHOLD_MS;
-// ── Tooltip ───────────────────────────────────────────────────────────────────
-interface TooltipProps {
-  formula: string;
-  tokenSymbol: string;
-  shareSymbol: string;
-  isStalePrice: boolean;
+  /** Additional wrapper classes. */
+  className?: string;
+  /** Visual density. */
+  variant?: "default" | "compact" | "large" | "full";
+}
+
+const STALE_THRESHOLD_MS = 2 * 60 * 1000;
+
+function formatAmount(value: number): string {
+  return value.toLocaleString(undefined, { maximumFractionDigits: 4 });
+}
+
 function ConversionTooltip({
-  formula,
   tokenSymbol,
   shareSymbol,
   sharePrice,
-  isStalePrice,
-}: TooltipProps) {
+  stale,
+}: {
+  tokenSymbol: string;
+  shareSymbol: string;
+  sharePrice: string;
+  stale: boolean;
+}) {
   return (
     <span className="group relative inline-flex items-center">
       <Info
@@ -69,125 +47,103 @@ function ConversionTooltip({
         role="tooltip"
         className="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 w-64 -translate-x-1/2 rounded-lg bg-zinc-900 px-3 py-2.5 text-xs text-zinc-100 opacity-0 shadow-lg transition-opacity duration-150 group-hover:opacity-100 dark:bg-zinc-100 dark:text-zinc-900"
       >
-        <span className="block font-semibold mb-1">Conversion Formula</span>
-        <span className="block mb-1 font-mono">
-          {formula}
+        <span className="mb-1 block font-semibold">Conversion Formula</span>
+        <span className="mb-1 block font-mono">
+          shares × share price = {tokenSymbol} value
         </span>
         <span className="block text-zinc-300 dark:text-zinc-600">
           1 {shareSymbol} = {sharePrice} {tokenSymbol}
-        {isStalePrice && (
+        </span>
+        {stale && (
           <span className="mt-1.5 block text-amber-300 dark:text-amber-600">
-            ⚠ Share price may be outdated (&gt;2 min)
+            Share price may be outdated (over 2 minutes old).
           </span>
         )}
       </span>
     </span>
   );
-// ── Main component ────────────────────────────────────────────────────────────
+}
+
 export function ShareBalanceDisplay({
   shares,
   sharePrice,
   sharePriceUpdatedAt,
-  variant = "full",
-  className = "",
-}: ShareBalanceDisplayProps) {
-  const sharesNum = parseFloat(shares);
-  const priceNum = parseFloat(sharePrice);
-  const usdValue = !isNaN(sharesNum) && !isNaN(priceNum)
-    ? (sharesNum * priceNum).toLocaleString(undefined, { maximumFractionDigits: 4 })
-    : "—";
-  const formattedShares = !isNaN(sharesNum)
-    ? sharesNum.toLocaleString(undefined, { maximumFractionDigits: 4 })
-    : shares;
-  if (variant === "compact") {
-    return (
-      <span className={`font-mono tabular-nums ${className}`}>
-        {formattedShares}
-    );
-  }
-    <div className={`flex flex-col gap-0.5 ${className}`}>
-      <span className="font-mono tabular-nums text-sm font-semibold text-zinc-900 dark:text-zinc-50">
-        {formattedShares} shares
-      <span className="font-mono tabular-nums text-xs text-zinc-500">
-        ≈ {usdValue}
-        {sharePriceUpdatedAt && (
-          <span className="ml-1 text-zinc-400">
-            @ {parseFloat(sharePrice).toFixed(4)}/share
-    </div>
-  address?: string;
-  shares?: string;
-  sharePrice?: string;
-  variant?: string;
-export function ShareBalanceDisplay({ className = "" }: ShareBalanceDisplayProps) {
-  return <span className={className} />;
   tokenSymbol = "USDC",
   shareSymbol = "aUSDC",
+  className = "",
   variant = "default",
-  const sharesNum = parseFloat(String(shares));
-  const priceNum = parseFloat(String(sharePrice));
-  // Derived equivalent token value
+}: ShareBalanceDisplayProps) {
+  const sharesNumber = Number.parseFloat(String(shares));
+  const priceNumber = Number.parseFloat(String(sharePrice));
+  const sharesValid = Number.isFinite(sharesNumber);
+  const priceValid = Number.isFinite(priceNumber);
   const equivalentValue =
-    isNaN(sharesNum) || isNaN(priceNum) ? null : sharesNum * priceNum;
-  const formattedShares =
-    isNaN(sharesNum)
-      ? "—"
-      : sharesNum.toLocaleString(undefined, {
-          minimumFractionDigits: 2,
-          maximumFractionDigits: 4,
-        });
+    sharesValid && priceValid ? sharesNumber * priceNumber : null;
+  const formattedShares = sharesValid ? formatAmount(sharesNumber) : "—";
   const formattedValue =
-    equivalentValue == null
-      : equivalentValue.toLocaleString(undefined, {
-          maximumFractionDigits: 2,
-  const stale = isStale(sharePriceUpdatedAt);
-  // Tooltip formula string
-  const formula = `shares × sharePrice = ${tokenSymbol} value`;
-  // Aria label for screen readers
+    equivalentValue === null
+      ? "—"
+      : equivalentValue.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  const stale =
+    sharePriceUpdatedAt !== undefined &&
+    Date.now() - sharePriceUpdatedAt > STALE_THRESHOLD_MS;
+  const fontClasses = {
+    compact: { primary: "text-xs", secondary: "text-[10px]" },
+    default: { primary: "text-sm", secondary: "text-xs" },
+    large: { primary: "text-base", secondary: "text-sm" },
+  }[variant === "full" ? "default" : variant];
   const ariaLabel = `${formattedShares} ${shareSymbol} shares, approximately ${formattedValue} ${tokenSymbol}${stale ? " (price may be stale)" : ""}`;
-  // ── Variant-specific font sizes ──────────────────────────────────────────
-  const variantClasses = {
-    compact: "text-xs gap-1",
-    default: "text-sm gap-1.5",
-    large:   "text-base gap-2",
-  }[variant];
-  const primaryFontClass = {
-    compact: "text-xs",
-    default: "text-sm",
-    large:   "text-base",
-  const secondaryFontClass = {
-    compact: "text-[10px]",
-    default: "text-xs",
-    large:   "text-sm",
+
+  if (variant === "compact") {
+    return (
+      <span
+        className={`font-mono tabular-nums ${className}`}
+        aria-label={ariaLabel}
+        data-testid="share-balance-display"
+      >
+        {formattedShares}
+      </span>
+    );
+  }
+
+  return (
     <span
-      className={`inline-flex flex-wrap items-baseline ${variantClasses} ${className}`}
+      className={`inline-flex flex-wrap items-baseline gap-1.5 ${className}`}
       aria-label={ariaLabel}
       data-testid="share-balance-display"
     >
-      {/* Primary: share amount */}
-        className={`font-mono font-semibold text-zinc-900 dark:text-zinc-100 ${primaryFontClass}`}
+      <span
+        className={`font-mono font-semibold text-zinc-900 dark:text-zinc-100 ${fontClasses.primary}`}
         data-testid="share-balance-shares"
+      >
         {formattedShares} {shareSymbol} shares
-      {/* Secondary: equivalent token value */}
-        className={`text-zinc-500 dark:text-zinc-400 ${secondaryFontClass} flex items-center gap-0.5`}
+      </span>
+      <span
+        className={`flex items-center gap-0.5 text-zinc-500 dark:text-zinc-400 ${fontClasses.secondary}`}
         data-testid="share-balance-value"
-        (≈&nbsp;{formattedValue}&nbsp;{tokenSymbol}
-        {/* Stale indicator */}
+      >
+        (≈ {formattedValue} {tokenSymbol}
         {stale && (
           <span
-            className="inline-flex items-center gap-0.5 ml-1 text-amber-500 dark:text-amber-400"
+            className="ml-1 inline-flex items-center gap-0.5 text-amber-500 dark:text-amber-400"
             title="Share price is more than 2 minutes old"
             role="img"
             aria-label="Stale price"
           >
             <AlertTriangle size={10} aria-hidden="true" />
             <span className="text-[10px] leading-none">stale</span>
-        {/* Conversion tooltip */}
+          </span>
+        )}
         <ConversionTooltip
-          formula={formula}
           tokenSymbol={tokenSymbol}
           shareSymbol={shareSymbol}
-          sharePrice={isNaN(priceNum) ? "—" : priceNum.toFixed(4)}
-          isStalePrice={stale}
+          sharePrice={priceValid ? priceNumber.toFixed(4) : "—"}
+          stale={stale}
         />
         )
+      </span>
+    </span>
+  );
+}
+
 export default ShareBalanceDisplay;

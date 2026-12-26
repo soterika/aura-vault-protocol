@@ -21,7 +21,9 @@ export type HelpKey =
   | 'apy'
   | 'totalAssets'
   | 'exchangeRate'
-  | 'harvest';
+  | 'harvest'
+  | 'autoCompounding'
+  | 'withdrawalCooldown';
 
 export const helpContent: Record<HelpKey, HelpEntry> = {
   vaultShares: {

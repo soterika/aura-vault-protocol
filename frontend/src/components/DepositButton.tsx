@@ -15,12 +15,15 @@ const stateConfig: Record<ButtonTxState, { label: string; classes: string }> = {
   pending: {
     label: "Processing…",
     classes: "bg-indigo-400 cursor-not-allowed text-white",
+  },
   success: {
     label: "✓ Success",
     classes: "bg-emerald-600 text-white",
+  },
   error: {
     label: "✕ Failed",
     classes: "bg-red-600 text-white",
+  },
 };
 export default function DepositButton({
   txState = "idle",
@@ -50,9 +53,4 @@ export default function DepositButton({
       {config.label || children}
     </button>
   );
-import { ReactNode } from "react";
-export type ButtonTxState = "idle"|"pending"|"success"|"error";
-interface DepositButtonProps { txState?: ButtonTxState; onClick?: () => void; className?: string; children?: ReactNode; "data-cy"?: string; }
-export default function DepositButton({ onClick, className="", children }: DepositButtonProps) {
-  return <button onClick={onClick} className={className}>{children}</button>;
 }

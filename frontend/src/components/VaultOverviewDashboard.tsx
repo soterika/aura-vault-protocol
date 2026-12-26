@@ -327,7 +327,7 @@ const VaultOverviewDashboard: React.FC = () => {
         </div>
 
         {/* Recent Transactions */}
-        <CollapsibleSection id="transaction-history" title={t('dashboard.recent_transactions', 'Transaction History')}>
+        <CollapsibleSection id="transaction-history" title={t('dashboard.recent_transactions')}>
         <div className="bg-white dark:bg-slate-800 rounded-lg shadow-lg overflow-hidden">
           <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-700">
             <h2 className="text-xl font-bold text-slate-900 dark:text-white">

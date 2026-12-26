@@ -30,12 +30,24 @@ describe("Wallet Connection", () => {
     cy.get("[data-cy=portfolio-section]").should("not.exist");
   });
 
-  it("restores session from sessionStorage", () => {
-    // Seed sessionStorage before visiting to simulate restored session
+  it("reactively shows and hides the portfolio with wallet state", () => {
+    cy.get("[data-cy=portfolio-section]").should("not.exist");
+    cy.connectWallet();
+    cy.get("[data-cy=portfolio-section]").should("be.visible");
+    cy.get("[data-cy=stat-tvl]").should("be.visible");
+    cy.disconnectWallet();
+    cy.get("[data-cy=portfolio-section]").should("not.exist");
+  });
+
+  it("restores a saved Freighter session", () => {
     cy.window().then((win) => {
-      win.sessionStorage.setItem(
-        "aura_last_wallet",
-        JSON.stringify({ address: "GABC1234TESTPUBLICKEY", network: "TESTNET", connected: true })
+      (win as any).freighterApi = {
+        isConnected: cy.stub().resolves(true),
+        getPublicKey: cy.stub().resolves("GABC1234TESTPUBLICKEY"),
+      };
+      win.localStorage.setItem(
+        "aura_wallet_state",
+        JSON.stringify({ type: "freighter", address: "GABC1234TESTPUBLICKEY", network: "TESTNET", connected: true })
       );
     });
     cy.reload();
@@ -43,27 +55,23 @@ describe("Wallet Connection", () => {
     cy.get("[data-cy=network-badge]").should("contain.text", "TESTNET");
   });
 
-  it("persists session key in sessionStorage after connecting", () => {
+  it("persists the saved wallet record after connecting", () => {
     cy.connectWallet();
     cy.window().then((win) => {
-      const raw = win.sessionStorage.getItem("aura_last_wallet");
+      const raw = win.localStorage.getItem("aura_wallet_state");
       expect(raw).to.not.be.null;
       const parsed = JSON.parse(raw!);
+      expect(parsed.type).to.equal("freighter");
       expect(parsed).to.have.property("address");
       expect(parsed.connected).to.equal(true);
     });
   });
 
-  it("clears session from sessionStorage after disconnecting", () => {
+  it("clears the saved wallet record after disconnecting", () => {
     cy.connectWallet();
     cy.disconnectWallet();
     cy.window().then((win) => {
-      const raw = win.sessionStorage.getItem("aura_last_wallet");
-      // Either removed entirely or connected flag is false
-      if (raw !== null) {
-        const parsed = JSON.parse(raw);
-        expect(parsed.connected).to.not.equal(true);
-      }
+      expect(win.localStorage.getItem("aura_wallet_state")).to.be.null;
     });
   });
 });
