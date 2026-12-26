@@ -20,6 +20,7 @@ on:
 permissions:
   contents: read
   issues: write
+  id-token: write
 
 concurrency:
   group: db-restore-test-ci
@@ -52,9 +53,9 @@ jobs:
       PGUSER: aura
       PGPASSWORD: ${{ secrets.CI_POSTGRES_PASSWORD || 'ci-test-password' }}
       AWS_REGION: us-east-1
-      BACKUP_BUCKET: ${{ secrets.BACKUP_BUCKET || 'aura-vault-backups-ci' }}
+      BACKUP_BUCKET: ${{ secrets.BACKUP_BUCKET }}
       BACKUP_PREFIX: postgres-backups
-      BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY || 'ci-dry-run-encryption-key-placeholder-32chars' }}
+      BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
       PUSHGATEWAY_URL: ${{ secrets.PUSHGATEWAY_URL }}
 
     steps:
@@ -69,28 +70,67 @@ jobs:
             openssl \
             curl
 
-      - name: Configure AWS credentials
-        if: github.event.inputs.dry_run != 'true'
-        uses: aws-actions/configure-aws-credentials@v4
+      - name: Check restore configuration
+        id: config
+        if: inputs.dry_run != 'true'
+        env:
+          ROLE: ${{ secrets.AWS_BACKUP_RESTORE_ROLE_ARN }}
+          ACCESS_KEY: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          SECRET_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        run: |
+          missing=()
+          [[ -n "$BACKUP_BUCKET" ]] || missing+=(BACKUP_BUCKET)
+          [[ -n "$BACKUP_ENCRYPTION_KEY" ]] || missing+=(BACKUP_ENCRYPTION_KEY)
+          if [[ -n "$ROLE" ]]; then
+            echo "auth=oidc" >> "$GITHUB_OUTPUT"
+          else
+            echo "auth=keys" >> "$GITHUB_OUTPUT"
+            if [[ -z "$ACCESS_KEY" || -z "$SECRET_KEY" ]]; then
+              missing+=("AWS_BACKUP_RESTORE_ROLE_ARN or both AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY")
+            fi
+          fi
+          if (( ${#missing[@]} )); then
+            printf 'Missing configuration: %s\n' "${missing[@]}" | tee /tmp/restore-test.log
+            exit 1
+          fi
+
+      - name: Assume backup restore role via OIDC
+        id: oidc
+        if: steps.config.outputs.auth == 'oidc'
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_BACKUP_RESTORE_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Configure AWS access keys
+        id: keys
+        if: steps.config.outputs.auth == 'keys'
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: us-east-1
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
 
       - name: Run restore-test.sh
         id: restore_test
+        env:
+          BACKUP_KEY: ${{ inputs.backup_key }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          ARGS=""
-          if [[ "${{ github.event.inputs.dry_run }}" == "true" ]]; then
-            ARGS="$ARGS --dry-run"
+          ARGS=()
+          if [[ "$DRY_RUN" == "true" ]]; then
+            export BACKUP_BUCKET=aura-vault-backups-ci
+            export BACKUP_ENCRYPTION_KEY=ci-dry-run-encryption-key-placeholder-32chars
+            ARGS+=(--dry-run)
           fi
-          if [[ -n "${{ github.event.inputs.backup_key }}" ]]; then
-            ARGS="$ARGS --backup-key ${{ github.event.inputs.backup_key }}"
+          if [[ -n "$BACKUP_KEY" ]]; then
+            ARGS+=(--backup-key "$BACKUP_KEY")
           fi
 
           chmod +x scripts/restore-test.sh
           set +e
-          ./scripts/restore-test.sh $ARGS 2>&1 | tee /tmp/restore-test.log
+          ./scripts/restore-test.sh "${ARGS[@]}" 2>&1 | tee /tmp/restore-test.log
           EXIT_CODE=${PIPESTATUS[0]}
           set -e
 
@@ -118,8 +158,11 @@ jobs:
           script: |
             const fs = require('fs');
             const timestamp = '${{ steps.restore_test.outputs.timestamp }}' || new Date().toISOString();
-            const exitCode = '${{ steps.restore_test.outputs.exit_code }}' || 'unknown';
-            let logTail = 'No log output captured.';
+            const exitCode = '${{ steps.restore_test.outputs.exit_code }}' || 'restore did not start';
+            const authFailed = '${{ steps.oidc.outcome }}' === 'failure' || '${{ steps.keys.outcome }}' === 'failure';
+            let logTail = authFailed
+              ? 'AWS authentication failed before S3 access. Check role trust or access key credentials.'
+              : 'Check the workflow setup steps in the run logs.';
             if (fs.existsSync('/tmp/restore-test.log')) {
               const lines = fs.readFileSync('/tmp/restore-test.log', 'utf8').trim().split('\n');
               logTail = lines.slice(-40).join('\n');
