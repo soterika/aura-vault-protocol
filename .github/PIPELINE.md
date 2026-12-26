@@ -277,8 +277,8 @@ sast-container ────────────┘
 | Job | What it does |
 |-----|--------------|
 | `build` | `npm ci && npm run build` in `frontend/`, uploads `frontend-build-<sha>` artifact (1-day retention). Counts changed files for incremental invalidation decision. |
-| `deploy-staging` | AWS OIDC credential assumption (`AWS_STAGING_DEPLOY_ROLE_ARN`). S3 sync with two passes: hashed JS/CSS with 1-year immutable cache-control, HTML with `must-revalidate`. Computes incremental CloudFront invalidation paths (up to `INCREMENTAL_THRESHOLD=50` files; falls back to `/*` beyond that). Waits for invalidation completion. Warns if monthly invalidation count approaches 1000 (CloudFront free tier). |
-| `deploy-production` | Same as staging but targeting `PROD_S3_BUCKET` and `PROD_CLOUDFRONT_DISTRIBUTION_ID`. Requires `production` GitHub Environment approval. |
+| `deploy-staging` | AWS OIDC credential assumption (`AWS_STAGING_DEPLOY_ROLE_ARN`). S3 sync with two passes: hashed JS/CSS with 1-year immutable cache-control, HTML with `must-revalidate`. Computes incremental CloudFront invalidation paths (up to `INCREMENTAL_THRESHOLD=50` files; falls back to `/*` beyond that). Waits for invalidation, then probes the deployed page and a referenced JavaScript and stylesheet asset with bounded retries and content-type checks. Warns if monthly invalidation count approaches 1000 (CloudFront free tier). |
+| `deploy-production` | Same as staging but targeting `PROD_S3_BUCKET` and `PROD_CLOUDFRONT_DISTRIBUTION_ID`. Requires `production` GitHub Environment approval and verifies deployed assets before success. |
 
 ---
 
@@ -407,7 +407,7 @@ sast-container ────────────┘
 
 | Job | What it does |
 |-----|--------------|
-| `gas-check` | Runs `cargo test gas_`, then calls `scripts/check-gas.sh` to compare against baselines. Builds a Markdown PR comment (Python inline script) showing per-function baseline/current/delta table. Posts/updates sticky comment via `marocchino/sticky-pull-request-comment`. Fails if any function exceeds the regression threshold (default: **5%**). |
+| `gas-check` | Runs `cargo test gas_`, then compares the benchmark inventory and measurements with `gas-baselines.json`. The job summary lists missing, duplicate, and obsolete keys; exclusions require a reason and review date. Posts/updates a sticky PR comment and fails on unexplained coverage gaps or regressions above the configured threshold. |
 
 ---
 
