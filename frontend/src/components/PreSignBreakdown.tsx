@@ -28,7 +28,7 @@ import { AlertCircle, Info } from "lucide-react";
 // Types
 // ---------------------------------------------------------------------------
 
-type TxType = "deposit" | "withdraw";
+type TxType = "deposit" | "withdraw" | "harvest";
 
 interface FeeTier {
   stroops: number;
@@ -53,7 +53,12 @@ interface StellarFeeStats {
 export interface PreSignBreakdownProps {
   /** Transaction type: deposit or withdrawal. */
   type: TxType;
-  /** Amount entered by the user (in underlying token). */
+  network?: string;
+  destination?: string;
+  assetUnit?: string;
+  shareUnit?: string;
+  estimatedReceipt?: string;
+  /** Underlying assets for deposits, shares for redemption. */
   amount: string;
   /** Current share price used to compute expected output. */
   sharePrice?: string;
@@ -79,7 +84,7 @@ const GAS_ESTIMATE_URL = `${API_BASE}/api/v1/gas/estimate`;
 // Helpers
 // ---------------------------------------------------------------------------
 
-function formatAmount(raw: string, decimals = 4): string {
+function formatAmount(raw: string, decimals = 7): string {
   const n = parseFloat(raw);
   if (!Number.isFinite(n)) return "—";
   return n.toLocaleString(undefined, {
@@ -111,7 +116,7 @@ function computeExpectedOutput(
 function computeProtocolFee(amount: string, feeRate: number): string {
   const amt = parseFloat(amount);
   if (!Number.isFinite(amt) || feeRate <= 0) return "0";
-  return formatAmount(String(amt * feeRate), 6);
+  return formatAmount(String(amt * feeRate), 7);
 }
 
 // ---------------------------------------------------------------------------
@@ -164,11 +169,11 @@ function Row({
   testId?: string;
 }) {
   return (
-    <div className={`flex justify-between items-start text-sm ${bold ? "font-semibold" : ""}`}>
+    <div className={`flex flex-col gap-1 sm:flex-row sm:justify-between sm:items-start text-sm ${bold ? "font-semibold" : ""}`}>
       <dt className="text-zinc-500 dark:text-zinc-400 shrink-0 mr-4">{label}</dt>
       <dd
         data-cy={testId}
-        className={`font-mono text-right ${bold ? "text-zinc-900 dark:text-zinc-50" : "text-zinc-800 dark:text-zinc-200"}`}
+        className={`min-w-0 font-mono sm:text-right [overflow-wrap:anywhere] ${bold ? "text-zinc-900 dark:text-zinc-50" : "text-zinc-800 dark:text-zinc-200"}`}
       >
         {loading ? (
           <span className="flex items-center justify-end gap-1.5 text-zinc-400">
@@ -195,6 +200,11 @@ function Row({
 export default function PreSignBreakdown({
   type,
   amount,
+  network = process.env.NEXT_PUBLIC_STELLAR_NETWORK || "testnet",
+  destination = process.env.NEXT_PUBLIC_VAULT_CONTRACT_ID || "Aura Vault (contract ID unavailable)",
+  assetUnit = "XLM",
+  shareUnit = "AVS",
+  estimatedReceipt,
   sharePrice = "1.0",
   protocolFeeRate = 0,
   estimatedTimeSec = "5–7",
@@ -222,9 +232,10 @@ export default function PreSignBreakdown({
           const gasData = gasJson.data ?? gasJson;
           // Normalize to StellarFeeStats shape so the existing Row components work
           const baseFeeStroops: number =
-            gasData.baseFeeStroops ?? gasData.baseFee ?? 100;
+            Number(gasData.baseFeeStroops ?? gasData.baseFee);
+          if (!Number.isSafeInteger(baseFeeStroops) || baseFeeStroops <= 0) throw new Error("Missing fee");
           const baseFeeXlm: string =
-            gasData.xlm ?? (baseFeeStroops / 10_000_000).toFixed(7);
+            (baseFeeStroops / 10_000_000).toFixed(7);
           if (!cancelled) {
             setFeeStats({
               lastLedger: gasData.lastLedger ?? 0,
@@ -253,7 +264,10 @@ export default function PreSignBreakdown({
         const res = await fetch(FEE_STATS_URL);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const json = await res.json();
-        if (!cancelled) setFeeStats(json.data ?? json);
+        const stats = json.data ?? json;
+        const fee = Number(stats.fee?.standard?.xlm);
+        if (!Number.isFinite(fee) || fee <= 0) throw new Error("Missing fee");
+        if (!cancelled) setFeeStats(stats);
       } catch {
         if (!cancelled) setFeeError(true);
       } finally {
@@ -285,71 +299,50 @@ export default function PreSignBreakdown({
     return () => { cancelled = true; window.clearInterval(timer); };
   }, []);
 
-  const label = type === "deposit" ? "Deposit" : "Withdrawal";
-  const outputLabel = type === "deposit" ? "Shares received" : "XLM redeemed";
-  const outputUnit = type === "deposit" ? "AVS" : "XLM";
-
-  const protocolFee = computeProtocolFee(amount, protocolFeeRate);
-  const expectedOutput = computeExpectedOutput(type, amount, sharePrice, protocolFeeRate);
-
-  const stdFeeXlm = feeStats?.fee.standard.xlm ?? null;
-  const stdFeeUsd = stdFeeXlm && xlmUsdPrice !== null ? `~$${(Number(stdFeeXlm) * xlmUsdPrice).toFixed(6)}` : null;
+  const label = { deposit: "Deposit", withdraw: "Redemption", harvest: "Harvest" }[type];
+  const inputUnit = type === "withdraw" ? shareUnit : assetUnit;
+  const outputUnit = type === "deposit" ? shareUnit : assetUnit;
+  const expectedOutput = estimatedReceipt ?? computeExpectedOutput(type, amount, sharePrice, protocolFeeRate);
+  const stdFeeXlm = feeStats?.fee.standard.xlm;
+  const usd = stdFeeXlm && xlmUsdPrice !== null
+    ? `≈ ${(Number(stdFeeXlm) * xlmUsdPrice).toFixed(6)} USD`
+    : "USD price unavailable";
+  const group = "space-y-2 rounded-xl bg-zinc-50 p-4 dark:bg-zinc-800";
 
   return (
-    <div data-cy="pre-sign-breakdown" className="flex flex-col gap-4">
-      {/* Breakdown table */}
-      <dl className="flex flex-col gap-3 rounded-xl bg-zinc-50 p-4 dark:bg-zinc-800">
-        {/* Operation */}
-        <Row
-          label="Operation"
-          value={label}
-          testId="breakdown-operation"
-        />
-
-        {/* Amount */}
-        <Row
-          label="Amount"
-          value={`${formatAmount(amount)} XLM`}
-          testId="breakdown-amount"
-        />
-
-        {/* Expected output */}
-        <Row
-          label={outputLabel}
-          value={`${expectedOutput} ${outputUnit}`}
-          testId="breakdown-expected-output"
-        />
-
-        {/* Protocol fee (only shown when > 0) */}
-        {protocolFeeRate > 0 && (
-          <Row
-            label={`Protocol fee (${(protocolFeeRate * 100).toFixed(2)}%)`}
-            value={`${protocolFee} XLM`}
-            testId="breakdown-protocol-fee"
-          />
-        )}
-
-        <div className="border-t border-zinc-200 dark:border-zinc-700 my-1" />
-
-        {/* Stellar network fee */}
-        <Row
-          label="Stellar network fee"
-          value={stdFeeXlm ? `${stdFeeXlm} XLM` : feeError ? "~0.0000100 XLM" : undefined}
-          sub={stdFeeUsd ?? "USD price unavailable"}
-          loading={feeLoading && !feeError}
-          bold
-          testId="breakdown-network-fee"
-        />
-
-        <div className="border-t border-zinc-200 dark:border-zinc-700 my-1" />
-
-        {/* Estimated confirmation time (#885) */}
-        <Row
-          label="Estimated time"
-          value={`~${estimatedTimeSec} seconds`}
-          testId="breakdown-estimated-time"
-        />
+    <div data-cy="pre-sign-breakdown" className="flex min-w-0 flex-col gap-4 [overflow-wrap:anywhere]">
+      <dl className="space-y-2">
+        <Row label="Operation" value={label} testId="breakdown-operation" />
+        <Row label="Network" value={`Stellar · ${network}`} />
+        <Row label="Destination" value={destination} />
       </dl>
+      <section className={group}>
+        <h3 className="font-semibold">Leaving your wallet</h3>
+        <dl>
+          <Row label={type === "withdraw" ? "Shares redeemed" : "Assets sent"}
+            value={`${amount} ${inputUnit}`} testId="breakdown-amount" bold />
+        </dl>
+      </section>
+      <section className={group}>
+        <h3 className="font-semibold">Estimated receipt</h3>
+        <dl>
+          <Row label={type === "deposit" ? "Shares received" : "Assets received"}
+            value={type === "harvest" ? "No wallet receipt" : `${expectedOutput} ${outputUnit}`}
+            testId="breakdown-expected-output" bold />
+        </dl>
+      </section>
+      <section className={group}>
+        <h3 className="font-semibold">Estimated fees</h3>
+        <dl className="space-y-3" aria-live="polite">
+          <Row label="Protocol fee" value={`${computeProtocolFee(amount, protocolFeeRate)} ${inputUnit}`}
+            sub="Included in amount sent" testId="breakdown-protocol-fee" />
+          <Row label="Stellar network fee"
+            value={stdFeeXlm ? `${stdFeeXlm} XLM` : "Unavailable (XLM)"}
+            sub={stdFeeXlm ? `Additional · ${usd}` : undefined}
+            loading={feeLoading} bold testId="breakdown-network-fee" />
+          <Row label="Estimated time" value={`${estimatedTimeSec} seconds`} testId="breakdown-estimated-time" />
+        </dl>
+      </section>
 
       {/* Network congestion warning */}
       {feeStats?.congested && (
@@ -374,20 +367,20 @@ export default function PreSignBreakdown({
           role="status"
         >
           <AlertCircle size={14} className="mt-0.5 shrink-0" />
-          <span>Could not fetch live fee estimate — showing fallback values.</span>
+          <span>Check the network fee in your wallet before signing.</span>
         </div>
       )}
 
       {/* Actions */}
-      <div className="flex gap-3 mt-2">
-        <button
+      <div className="flex flex-col gap-3 mt-2 sm:flex-row">
+        <button type="button"
           data-cy="breakdown-cancel-btn"
           onClick={onCancel}
           className="flex-1 rounded-lg border border-zinc-300 px-4 py-2.5 text-sm font-semibold hover:bg-zinc-50 dark:border-zinc-600 dark:hover:bg-zinc-800 transition-colors"
         >
           Cancel
         </button>
-        <button
+        <button type="button"
           data-cy="breakdown-proceed-btn"
           onClick={onProceed}
           disabled={feeLoading && !feeError}

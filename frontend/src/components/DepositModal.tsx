@@ -20,6 +20,9 @@
  *   ✅ Calls /api/vault/deposit on submit
  */
 
+import PreSignBreakdown from "./PreSignBreakdown";
+import { useWalletStore } from "@/lib/walletStore";
+import { invalidatePortfolioCache } from "./PortfolioPanel";
 import { useState, useEffect, useCallback } from "react";
 import { AccessibleModal, AmountInput, FormField, FormErrorMessage } from "./AccessibleFormComponents";
 import { UsdAmountConverter } from "./UsdAmountConverter";
@@ -442,6 +445,9 @@ export function DepositModal({
       {step === 2 && (
         <PreSignBreakdown
           type="deposit"
+          assetUnit="USDC"
+          shareUnit="aUSDC"
+          estimatedReceipt={estimatedShares}
           amount={amount}
           onCancel={() => setStep(1)}
           onProceed={requestConfirmOrSubmit}
