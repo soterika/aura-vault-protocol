@@ -15,6 +15,9 @@ jobs:
     name: Rust Smart Contract Tests
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    permissions:
+      contents: read
+      attestations: read
     defaults:
       run:
         working-directory: aura-vault
@@ -25,7 +28,10 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-unknown-unknown
+          targets: wasm32v1-none
+
+      - name: Install Stellar CLI
+        uses: stellar/stellar-cli@v30.1.0
 
       - name: Cache Cargo registry
         uses: actions/cache@v4
@@ -38,7 +44,17 @@ jobs:
           restore-keys: ${{ runner.os }}-cargo-
 
       - name: Build Wasm (required by upgrade tests)
-        run: cargo build --target wasm32-unknown-unknown --release
+        run: stellar contract build
+
+      - name: Verify Wasm artifact
+        run: |
+          WASM=target/wasm32v1-none/release/aura_vault.wasm
+          if [ ! -s "$WASM" ]; then
+            echo "Expected Wasm artifact not found: $WASM" >&2
+            echo "Generated Wasm files:" >&2
+            find target -type f -name '*.wasm' -print >&2 || true
+            exit 1
+          fi
 
       - name: Run all tests
         run: cargo test -- --test-threads=4 2>&1 | tee ../test-results-rust.txt
@@ -66,16 +82,11 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v6
-        with:
-          version: 10
-
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: npm ci
 
       - name: Run UI tests
-        run: pnpm test -- --reporter=verbose 2>&1 | tee ../test-results-ui.txt
+        run: npm test -- --reporter=verbose 2>&1 | tee ../test-results-ui.txt
 
       - name: Upload UI test results
         if: always()
