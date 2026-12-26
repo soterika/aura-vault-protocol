@@ -14,14 +14,86 @@
  * prerendering in Next.js App Router.
  */
 
-import { useCallback } from "react";
-import { useRouter } from "next/navigation";
-import { useDeepLink } from "@/lib/useDeepLink";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import {
+  extractLocaleFromPath,
+  useDeepLink,
+  type DeepLinkAction,
+} from "@/lib/useDeepLink";
+import { useWalletStore } from "@/lib/walletStore";
 import VaultDashboard from "@/components/VaultDashboard";
+
+interface PendingIntent {
+  action: DeepLinkAction;
+  amount: string | null;
+  expectedNetwork: string | null;
+}
+
+const SUPPORTED_VAULT_ROUTE_RE = /^(\/|\/vault(\/[^/]+)?|\/dashboard)$/;
+
+export function isSupportedVaultRoute(pathname: string | null | undefined): boolean {
+  if (!pathname || !pathname.startsWith("/") || pathname.startsWith("//")) {
+    return false;
+  }
+  const pathOnly = pathname.split(/[?#]/)[0];
+  const locale = extractLocaleFromPath(pathOnly);
+  const withoutLocale = locale
+    ? pathOnly.replace(new RegExp(`^/${locale}(?=/|$)`, "i"), "") || "/"
+    : pathOnly;
+  return SUPPORTED_VAULT_ROUTE_RE.test(withoutLocale);
+}
+
+function networksMatch(expected: string | null, actual: string | null): boolean {
+  if (!expected) return true;
+  if (!actual) return false;
+  return expected.trim().toLowerCase() === actual.trim().toLowerCase();
+}
 
 export default function DeepLinkHandler() {
   const router = useRouter();
-  const { action, amount } = useDeepLink();
+  const pathname = usePathname();
+  const { action, amount, preservedParams } = useDeepLink();
+  const { connected, network, loading, error } = useWalletStore();
+
+  const supportedRoute = isSupportedVaultRoute(pathname);
+  const expectedNetwork = preservedParams.network ?? null;
+
+  const [pendingIntent, setPendingIntent] = useState<PendingIntent | null>(() =>
+    supportedRoute && action ? { action, amount, expectedNetwork } : null
+  );
+  const [activeIntent, setActiveIntent] = useState<PendingIntent | null>(null);
+  const consumedRef = useRef(false);
+  const wasLoadingRef = useRef(false);
+
+  // Retain validated intent only on supported vault routes while not yet consumed.
+  useEffect(() => {
+    if (consumedRef.current) return;
+    if (supportedRoute && action) {
+      setPendingIntent({ action, amount, expectedNetwork });
+    } else {
+      setPendingIntent(null);
+    }
+  }, [supportedRoute, action, amount, expectedNetwork]);
+
+  // Clear pending intent if wallet connection is cancelled or errors out.
+  useEffect(() => {
+    if (error || (wasLoadingRef.current && !loading && !connected)) {
+      setPendingIntent(null);
+      setActiveIntent(null);
+    }
+    wasLoadingRef.current = loading;
+  }, [loading, connected, error]);
+
+  // Consume the intent once after a matching network connects.
+  useEffect(() => {
+    if (consumedRef.current || !pendingIntent || !connected) return;
+    if (!networksMatch(pendingIntent.expectedNetwork, network)) return;
+
+    consumedRef.current = true;
+    setActiveIntent(pendingIntent);
+    setPendingIntent(null);
+  }, [connected, network, pendingIntent]);
 
   /**
    * Called by VaultActions once the deep-link modal has been closed.
@@ -32,6 +104,10 @@ export default function DeepLinkHandler() {
    * history.replaceState — so no new history entry is created.
    */
   const handleDeepLinkHandled = useCallback(() => {
+    consumedRef.current = true;
+    setPendingIntent(null);
+    setActiveIntent(null);
+
     if (typeof window === "undefined") return;
 
     const url = new URL(window.location.href);
@@ -48,8 +124,8 @@ export default function DeepLinkHandler() {
 
   return (
     <VaultDashboard
-      initialAction={action}
-      initialAmount={amount}
+      initialAction={activeIntent?.action ?? null}
+      initialAmount={activeIntent?.amount ?? null}
       onDeepLinkHandled={handleDeepLinkHandled}
     />
   );

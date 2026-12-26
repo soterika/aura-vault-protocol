@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Bell, Trash2, Plus, Check, AlertCircle, X, Mail, ShieldAlert } from "lucide-react";
+import { useWalletStore } from "@/lib/walletStore";
 
 export type AlertDirection = "above" | "below" | "either";
 export type AlertChannel = "toast" | "email";
@@ -21,20 +22,24 @@ export interface SharePriceAlert {
 
 const STORAGE_KEY = "aura_share_price_alerts";
 
-function loadLocalAlerts(): SharePriceAlert[] {
+function getStorageKey(contextKey: string): string {
+  return `${STORAGE_KEY}:${contextKey}`;
+}
+
+function loadLocalAlerts(contextKey: string): SharePriceAlert[] {
   if (typeof window === "undefined") return [];
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(getStorageKey(contextKey));
     return raw ? JSON.parse(raw) : [];
   } catch {
     return [];
   }
 }
 
-function saveLocalAlerts(alerts: SharePriceAlert[]): void {
+function saveLocalAlerts(contextKey: string, alerts: SharePriceAlert[]): void {
   if (typeof window === "undefined") return;
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(alerts));
+    localStorage.setItem(getStorageKey(contextKey), JSON.stringify(alerts));
   } catch {
     /* ignore */
   }
@@ -44,13 +49,22 @@ interface SharePriceAlertPanelProps {
   currentPrice?: number;
   onClose?: () => void;
   isModal?: boolean;
+  vaultId?: string;
 }
 
 export default function SharePriceAlertPanel({
   currentPrice,
   onClose,
   isModal = false,
+  vaultId = "default",
 }: SharePriceAlertPanelProps) {
+  const { address, network } = useWalletStore();
+  const accountKey = address?.trim() || "anonymous";
+  const networkKey = network || "default";
+  const vaultKey = vaultId || "default";
+  const contextKey = `${accountKey}:${networkKey}:${vaultKey}`;
+  const activeContextRef = useRef<string>(contextKey);
+  activeContextRef.current = contextKey;
   const [alerts, setAlerts] = useState<SharePriceAlert[]>([]);
   const [threshold, setThreshold] = useState<string>("5");
   const [direction, setDirection] = useState<AlertDirection>("either");
@@ -61,45 +75,75 @@ export default function SharePriceAlertPanel({
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
-  // Load existing preferences from API / localStorage
-  const fetchAlerts = useCallback(async () => {
-    const token =
-      typeof window !== "undefined"
-        ? localStorage.getItem("aura_access_token")
-        : null;
+  // Load existing preferences from API / localStorage scoped by account, network, and vault
+  const fetchAlerts = useCallback(
+    async (requestContext: string, reqAccount: string, reqNetwork: string, reqVault: string) => {
+      const token =
+        typeof window !== "undefined"
+          ? localStorage.getItem("aura_access_token")
+          : null;
 
-    try {
-      const res = await fetch("/api/users/preferences", {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      const params = new URLSearchParams({
+        account: reqAccount,
+        network: reqNetwork,
+        vault: reqVault,
       });
 
-      if (res.ok) {
-        const data = await res.json();
-        const serverAlerts: SharePriceAlert[] =
-          data.priceAlerts ?? data.sharePriceAlerts ?? [];
-        if (Array.isArray(serverAlerts) && serverAlerts.length > 0) {
-          setAlerts(serverAlerts);
-          saveLocalAlerts(serverAlerts);
+      try {
+        const res = await fetch(`/api/users/preferences?${params.toString()}`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+
+        if (activeContextRef.current !== requestContext) {
           return;
         }
-      }
-    } catch {
-      // Fallback to local storage if API is unauthenticated / unreachable
-    }
 
-    setAlerts(loadLocalAlerts());
-  }, []);
+        if (res.ok) {
+          const data = await res.json();
+          if (activeContextRef.current !== requestContext) {
+            return;
+          }
+          const serverAlerts: SharePriceAlert[] =
+            data.priceAlerts ?? data.sharePriceAlerts ?? [];
+          if (Array.isArray(serverAlerts) && serverAlerts.length > 0) {
+            setAlerts(serverAlerts);
+            saveLocalAlerts(requestContext, serverAlerts);
+            return;
+          }
+        }
+      } catch {
+        // Fallback to local storage if API is unauthenticated / unreachable
+      }
+
+      if (activeContextRef.current !== requestContext) {
+        return;
+      }
+
+      setAlerts(loadLocalAlerts(requestContext));
+    },
+    [],
+  );
 
   useEffect(() => {
-    void fetchAlerts();
-  }, [fetchAlerts]);
+    activeContextRef.current = contextKey;
+    // Clear displayed thresholds immediately when context changes
+    setAlerts([]);
+    setError(null);
+    setSuccessMessage(null);
+    void fetchAlerts(contextKey, accountKey, networkKey, vaultKey);
+  }, [contextKey, accountKey, networkKey, vaultKey, fetchAlerts]);
 
   // Persist alert list via PUT /api/users/preferences
   const persistAlerts = async (
     updatedAlerts: SharePriceAlert[],
   ): Promise<boolean> => {
+    const requestContext = contextKey;
+    const reqAccount = accountKey;
+    const reqNetwork = networkKey;
+    const reqVault = vaultKey;
+
     setAlerts(updatedAlerts);
-    saveLocalAlerts(updatedAlerts);
+    saveLocalAlerts(requestContext, updatedAlerts);
 
     const token =
       typeof window !== "undefined"
@@ -114,12 +158,22 @@ export default function SharePriceAlertPanel({
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
+          account: reqAccount,
+          network: reqNetwork,
+          vault: reqVault,
           priceAlerts: updatedAlerts,
         }),
       });
 
+      if (activeContextRef.current !== requestContext) {
+        return false;
+      }
+
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
+        if (activeContextRef.current !== requestContext) {
+          return false;
+        }
         if (data.error) {
           setError(data.error);
           return false;
@@ -401,8 +455,11 @@ export default function SharePriceAlertPanel({
         </h3>
 
         {alerts.length === 0 ? (
-          <p className="text-xs text-zinc-500 dark:text-zinc-400 text-center py-4 bg-zinc-50 dark:bg-zinc-800/50 rounded-lg">
-            No active share price alerts. Create one above to get notified.
+          <p
+            data-testid="share-price-alerts-empty"
+            className="text-xs text-zinc-500 dark:text-zinc-400 text-center py-4 bg-zinc-50 dark:bg-zinc-800/50 rounded-lg"
+          >
+            No active share price alerts for {address ? address : "this account"} on {networkKey}. Create one above to get notified.
           </p>
         ) : (
           <ul className="divide-y divide-zinc-100 dark:divide-zinc-800 max-h-48 overflow-y-auto">
