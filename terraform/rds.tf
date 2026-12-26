@@ -5,6 +5,7 @@ resource "aws_db_subnet_group" "main" {
   
   tags = {
     Name = "${var.project_name}-db-subnet-group-${var.environment}"
+    Component = "database"
   }
 }
 
@@ -30,6 +31,7 @@ resource "aws_db_parameter_group" "main" {
   
   tags = {
     Name = "${var.project_name}-db-param-group-${var.environment}"
+    Component = "database"
   }
 }
 
@@ -48,7 +50,7 @@ resource "aws_db_instance" "main" {
   
   db_name  = var.db_name
   username = var.db_username
-  password = var.db_password
+  password = random_password.db_master.result
   
   db_subnet_group_name   = aws_db_subnet_group.main.name
   vpc_security_group_ids = [aws_security_group.rds.id]
@@ -71,6 +73,7 @@ resource "aws_db_instance" "main" {
   
   tags = {
     Name = "${var.project_name}-db-${var.environment}"
+    Component = "database"
   }
   
   depends_on = [aws_iam_role_policy_attachment.rds_monitoring]
@@ -82,6 +85,7 @@ resource "aws_s3_bucket" "backups" {
   
   tags = {
     Name = "${var.project_name}-db-backups-${var.environment}"
+    Component = "database"
   }
 }
 

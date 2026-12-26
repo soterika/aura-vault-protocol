@@ -1,103 +1,70 @@
-//! Strategy helpers for AuraVault.
-//!
-//! # Balance invariant
-//!
-//!   vault_token_balance + strategy_deployed == total_deposited + total_fee_collected
-//!
-//! Raw `token.balance(&vault)` only covers funds held directly by the vault.
-//! Funds forwarded to an active yield strategy are absent from that figure.
-//! `assert_managed_balance` checks the full invariant so harvest-accrued fees
-//! and strategy-deployed amounts do not trigger a false `BalanceMismatch`.
-//!
-//! # Liquidity
-//!
-//! Before any outgoing transfer the vault must confirm enough tokens are
-//! available locally.  `ensure_liquidity` checks whether `amount` can be
-//! satisfied from the vault's own balance; if not, it withdraws the shortfall
-//! from the active strategy.
+//! Optional Soroban yield-strategy adapter used by AuraVault.
+use soroban_sdk::{contractclient, token, Address, Env};
 
-use soroban_sdk::{token, Env, IntoVal, Symbol, Val, Vec, vec};
+use crate::{errors::VaultError, storage};
 
-use crate::errors::VaultError;
-use crate::storage::{
-    get_strategy, get_strategy_deployed, get_total_deposited, get_total_fee_collected,
-    set_strategy_deployed,
-};
+#[contractclient(name = "YieldStrategyClient")]
+pub trait YieldStrategy {
+    /// Invest tokens already transferred to the strategy by AuraVault.
+    fn deposit(env: Env, amount: i128) -> Result<(), VaultError>;
+    /// Return at least `amount` underlying tokens to AuraVault.
+    fn withdraw(env: Env, amount: i128) -> Result<i128, VaultError>;
+    /// Realize strategy yield and transfer it to AuraVault, returning gross yield.
+    fn harvest(env: Env) -> Result<i128, VaultError>;
+    /// Return the current underlying value managed by the strategy.
+    fn total_assets(env: Env) -> i128;
+}
 
-/// Verifies the full managed-balance invariant:
-///
-///   vault_on_chain_balance + strategy_deployed
-///       == total_deposited + total_fee_collected
-///
-/// Replaces every raw `token.balance(&vault) != total_deposited` guard so that
-/// performance fees accrued into `total_fee_collected` and funds currently
-/// deployed to a yield strategy do not cause spurious `BalanceMismatch` errors.
-pub fn assert_managed_balance(env: &Env, token: &token::Client) -> Result<(), VaultError> {
-    let vault = env.current_contract_address();
-    let vault_balance = token.balance(&vault);
-    let strategy_deployed = get_strategy_deployed(env);
-    let total_deposited = get_total_deposited(env);
-    let total_fees = get_total_fee_collected(env);
+pub fn assets(env: &Env) -> Result<i128, VaultError> {
+    match storage::get_active_strategy(env) {
+        Some(address) => {
+            let value = YieldStrategyClient::new(env, &address).total_assets();
+            if value < 0 { return Err(VaultError::MathOverflow); }
+            Ok(value)
+        }
+        None => Ok(0),
+    }
+}
 
-    let managed = vault_balance
-        .checked_add(strategy_deployed)
-        .ok_or(VaultError::MathOverflow)?;
-    let expected = total_deposited
-        .checked_add(total_fees)
-        .ok_or(VaultError::MathOverflow)?;
+pub fn managed_balance(env: &Env, token: &token::Client) -> Result<i128, VaultError> {
+    token.balance(&env.current_contract_address())
+        .checked_add(assets(env)?)
+        .ok_or(VaultError::MathOverflow)
+}
 
-    if managed != expected {
-        env.events().publish(
-            (Symbol::new(env, "suspicious"),),
-            (
-                Symbol::new(env, "balance_mismatch"),
-                vault_balance,
-                strategy_deployed,
-                total_deposited,
-                total_fees,
-            ),
-        );
-        return Err(VaultError::BalanceMismatch);
+pub fn deposit(env: &Env, token: &token::Client, amount: i128) -> Result<(), VaultError> {
+    if amount <= 0 { return Ok(()); }
+    if let Some(strategy) = storage::get_active_strategy(env) {
+        let vault = env.current_contract_address();
+        token.transfer(&vault, &strategy, &amount);
+        YieldStrategyClient::new(env, &strategy).deposit(&amount);
     }
     Ok(())
 }
 
-/// Ensures at least `amount` tokens are available in the vault for an
-/// outgoing transfer.
-///
-/// If the vault's current on-chain balance already covers `amount` this is a
-/// no-op.  Otherwise the shortfall is pulled from the active strategy via a
-/// cross-contract call to `withdraw_to_vault(shortfall: i128)`.
-/// Returns `InsufficientLiquidity` when no strategy is registered or the
-/// strategy's deployed balance is too small.
 pub fn ensure_liquidity(env: &Env, token: &token::Client, amount: i128) -> Result<(), VaultError> {
     let vault = env.current_contract_address();
-    let vault_balance = token.balance(&vault);
-
-    if vault_balance >= amount {
-        return Ok(());
+    let liquid = token.balance(&vault);
+    if liquid >= amount { return Ok(()); }
+    let strategy = storage::get_active_strategy(env).ok_or(VaultError::InsufficientUnderlying)?;
+    let needed = amount.checked_sub(liquid).ok_or(VaultError::MathOverflow)?;
+    let returned = YieldStrategyClient::new(env, &strategy).withdraw(&needed);
+    if returned < needed || token.balance(&vault) < amount {
+        return Err(VaultError::InsufficientUnderlying);
     }
-
-    let shortfall = amount
-        .checked_sub(vault_balance)
-        .ok_or(VaultError::MathOverflow)?;
-
-    let strategy_addr: Address = get_strategy(env).ok_or(VaultError::InsufficientLiquidity)?;
-    let deployed = get_strategy_deployed(env);
-
-    if deployed < shortfall {
-        return Err(VaultError::InsufficientLiquidity);
-    }
-
-    // Cross-contract call: strategy.withdraw_to_vault(shortfall)
-    // The strategy must transfer `shortfall` tokens back to the vault.
-    let args: Vec<Val> = vec![env, shortfall.into_val(env)];
-    env.invoke_contract::<()>(&strategy_addr, &Symbol::new(env, "withdraw_to_vault"), args);
-
-    let new_deployed = deployed
-        .checked_sub(shortfall)
-        .ok_or(VaultError::MathOverflow)?;
-    set_strategy_deployed(env, new_deployed);
-
     Ok(())
+}
+
+pub fn validate_address(env: &Env, address: &Address) -> Result<(), VaultError> {
+    // Calling the required view proves this is a conformant contract address.
+    let assets = YieldStrategyClient::new(env, address).total_assets();
+    if assets < 0 { return Err(VaultError::MathOverflow); }
+    Ok(())
+}
+
+pub fn harvest(env: &Env) -> Result<i128, VaultError> {
+    let address = storage::get_active_strategy(env).ok_or(VaultError::NotInitialized)?;
+    let amount = YieldStrategyClient::new(env, &address).harvest();
+    if amount < 0 { return Err(VaultError::MathOverflow); }
+    Ok(amount)
 }

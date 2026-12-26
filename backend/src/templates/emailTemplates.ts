@@ -246,6 +246,182 @@ To unsubscribe: {{unsubscribeUrl}}
 `,
 };
 
+const GDPR_ERASURE_CONFIRMATION: TemplateDefinition = {
+  defaultSubject: 'Your data erasure request has been completed — Aura Vault',
+  html: layout('Data Erasure Completed', `
+    ${greeting()}
+    <p style="color:#c0c0d0;font-size:15px;margin:0 0 8px;">
+      Your right-to-erasure request has been completed. The following off-chain data has been removed from our systems.
+    </p>
+    ${detailTable(`
+      ${row('Request ID',    '#{{requestId}}', false)}
+      ${row('Wallet Address','<span style="font-family:monospace;font-size:12px;word-break:break-all;">{{walletAddress}}</span>')}
+      ${row('Completed At',  '{{completedAt}}')}
+      ${row('Deleted Fields','<span style="color:#22c55e;">{{deletedFields}}</span>')}
+    `)}
+    <div style="background:#1a2a1a;border:1px solid #14532d;border-radius:12px;padding:20px 24px;margin:24px 0;">
+      <div style="color:#86efac;font-size:14px;font-weight:600;margin-bottom:8px;">&#x2139; Retained records</div>
+      <p style="color:#a0c0a0;font-size:13px;margin:0;">
+        On-chain data (transaction hashes, vault positions) cannot be erased from the blockchain
+        and falls outside GDPR erasure scope. These records remain on-chain.
+      </p>
+    </div>
+    <p style="color:#6b6b80;font-size:13px;margin:24px 0 0;">
+      Questions? <a href="{{supportUrl}}" style="color:#6366f1;text-decoration:none;">Contact support</a>
+    </p>
+  `),
+  text: `Aura Vault — Data Erasure Completed
+
+Hi {{userName}},
+
+Your right-to-erasure request #{{requestId}} has been completed.
+
+Wallet Address:  {{walletAddress}}
+Completed At:    {{completedAt}}
+Deleted Fields:  {{deletedFields}}
+
+RETAINED RECORDS
+On-chain data (transaction hashes, vault positions) cannot be erased from the
+blockchain and falls outside GDPR erasure scope. These records remain on-chain.
+
+Questions? {{supportUrl}}
+
+To unsubscribe: {{unsubscribeUrl}}
+`,
+};
+
+const GDPR_DATA_EXPORT_READY: TemplateDefinition = {
+  defaultSubject: 'Your Aura Vault data export is ready',
+  html: layout('Your Data Export Is Ready', `
+    ${greeting()}
+    <p style="color:#c0c0d0;font-size:15px;margin:0 0 24px;">
+      Your requested data export is ready to download. This private link expires at {{expiresAt}}.
+    </p>
+    <div style="text-align:center;margin:28px 0;">
+      <a href="{{downloadUrl}}" style="display:inline-block;background:#16856f;color:#fff;font-size:14px;font-weight:600;padding:12px 24px;border-radius:6px;text-decoration:none;">
+        Download your data
+      </a>
+    </div>
+    <p style="color:#6b6b80;font-size:13px;margin:0;">
+      This link grants access to your export. Do not forward or share it.
+    </p>
+  `),
+  text: `Aura Vault — Your Data Export Is Ready
+
+Hi {{userName}},
+
+Your requested data export is ready: {{downloadUrl}}
+
+This private link expires at {{expiresAt}}. Do not forward or share it.
+
+To unsubscribe: {{unsubscribeUrl}}
+`,
+};
+
+const PORTFOLIO_DIGEST: TemplateDefinition = {
+  defaultSubject: 'Your Daily Aura Vault Summary',
+  html: layout('Daily Portfolio Summary', `
+    ${greeting()}
+    <p style="color:#c0c0d0;font-size:15px;margin:0 0 8px;">
+      Here's your daily Aura Vault portfolio snapshot for
+      <span style="font-family:monospace;font-size:13px;color:#a0a0b0;word-break:break-all;">{{walletAddress}}</span>.
+    </p>
+    ${detailTable(`
+      ${row('Current Value', '<span style="color:#6366f1;font-size:18px;font-weight:700;">{{currentValue}} {{asset}}</span>', false)}
+      ${row('24h Change', `
+        {{#if (eq changeSign "+")}}
+          <span style="color:#22c55e;font-size:15px;font-weight:600;">{{changeSign}}{{change24h}} {{asset}}</span>
+        {{else}}
+          <span style="color:#f59e0b;font-size:15px;font-weight:600;">{{changeSign}}{{change24h}} {{asset}}</span>
+        {{/if}}
+      `)}
+      ${row('Accrued Yield', '<span style="color:#22c55e;font-size:15px;font-weight:600;">{{accruedYield}} {{asset}}</span>')}
+      ${row('Last Harvest', '{{lastHarvest}}')}
+    `)}
+    <p style="color:#6b6b80;font-size:12px;margin:24px 0 0;">
+      This digest is sent daily at 08:00 UTC. To stop receiving it,
+      <a href="{{unsubscribeUrl}}" style="color:#6366f1;text-decoration:none;">unsubscribe here</a>.
+    </p>
+  `),
+  text: `Aura Vault — Daily Portfolio Summary
+
+Hi {{userName}},
+
+Here's your portfolio snapshot for {{walletAddress}}:
+
+Current Value:  {{currentValue}} {{asset}}
+24h Change:     {{changeSign}}{{change24h}} {{asset}}
+Accrued Yield:  {{accruedYield}} {{asset}}
+Last Harvest:   {{lastHarvest}}
+
+To unsubscribe: {{unsubscribeUrl}}
+`,
+};
+
+const WEEKLY_DIGEST: TemplateDefinition = {
+  defaultSubject: 'Your Weekly Aura Vault Summary',
+  html: layout('Weekly Portfolio Summary', `
+    ${greeting()}
+    <p style="color:#c0c0d0;font-size:15px;margin:0 0 8px;">
+      Here's your weekly Aura Vault portfolio summary for
+      <span style="font-family:monospace;font-size:13px;color:#a0a0b0;word-break:break-all;">{{walletAddress}}</span>.
+    </p>
+    ${detailTable(`
+      ${row('Share Balance', '<span style="color:#e0e0f0;font-size:18px;font-weight:700;">{{shareBalance}} shares</span>', false)}
+      ${row('USD Value', '<span style="color:#6366f1;font-size:18px;font-weight:700;">\${{usdValue}}</span>')}
+      ${row('Week-over-Week Change', `
+        {{#if (eq changeSign "+")}}
+          <span style="color:#22c55e;font-size:15px;font-weight:600;">{{changeSign}}{{changeWow}}%</span>
+        {{else}}
+          <span style="color:#f59e0b;font-size:15px;font-weight:600;">{{changeSign}}{{changeWow}}%</span>
+        {{/if}}
+      `)}
+      ${row('APY This Week', '<span style="color:#22c55e;font-size:15px;font-weight:600;">{{apyThisWeek}}%</span>')}
+      ${row('APY Last Week', '<span style="color:#a0a0b0;font-size:15px;font-weight:600;">{{apyLastWeek}}%</span>')}
+    `)}
+    {{#if vaultEvents}}
+    <div style="background:#1a1a2e;border-radius:12px;padding:20px 24px;margin:24px 0;">
+      <div style="color:#e0e0f0;font-size:14px;font-weight:600;margin-bottom:12px;">Vault Events</div>
+      <ul style="color:#a0a0b0;font-size:14px;margin:0;padding-left:20px;line-height:2;">
+        {{#each vaultEvents}}
+        <li>{{this}}</li>
+        {{/each}}
+      </ul>
+    </div>
+    {{/if}}
+    <div style="text-align:center;margin:28px 0;">
+      <a href="{{dashboardUrl}}" style="display:inline-block;background:#6366f1;color:#fff;font-size:14px;font-weight:600;padding:12px 28px;border-radius:8px;text-decoration:none;">
+        View Dashboard
+      </a>
+    </div>
+    <p style="color:#6b6b80;font-size:12px;margin:24px 0 0;">
+      This digest is sent weekly on Monday at 08:00 UTC. To stop receiving it,
+      <a href="{{unsubscribeUrl}}" style="color:#6366f1;text-decoration:none;">unsubscribe here</a>.
+    </p>
+  `),
+  text: `Aura Vault — Weekly Portfolio Summary
+
+Hi {{userName}},
+
+Here's your weekly portfolio summary for {{walletAddress}}:
+
+Share Balance:          {{shareBalance}} shares
+USD Value:              \${{usdValue}}
+Week-over-Week Change:  {{changeSign}}{{changeWow}}%
+APY This Week:          {{apyThisWeek}}%
+APY Last Week:          {{apyLastWeek}}%
+{{#if vaultEvents}}
+Vault Events:
+{{#each vaultEvents}}
+- {{this}}
+{{/each}}
+{{/if}}
+View Dashboard: {{dashboardUrl}}
+
+To unsubscribe: {{unsubscribeUrl}}
+`,
+};
+
 // ─── Registry ─────────────────────────────────────────────────────────────────
 
 export const EMAIL_TEMPLATES: Record<EmailTemplate, TemplateDefinition> = {
@@ -254,4 +430,13 @@ export const EMAIL_TEMPLATES: Record<EmailTemplate, TemplateDefinition> = {
   'withdrawal': WITHDRAWAL,
   'security-alert': SECURITY_ALERT,
   'welcome': WELCOME,
+  'gdpr-erasure-confirmation': GDPR_ERASURE_CONFIRMATION,
+  'gdpr-data-export-ready': GDPR_DATA_EXPORT_READY,
+  'portfolio-digest': PORTFOLIO_DIGEST,
+  "vault-alert": {
+    defaultSubject: "Aura Vault alert",
+    html: "<p>Vault alert: {{subscriptionLabel}}</p><p>Wallet: {{walletAddress}}</p><p>{{timestamp}}</p>",
+    text: "Vault alert: {{subscriptionLabel}}\nWallet: {{walletAddress}}\n{{timestamp}}",
+  },
+  'weekly-digest': WEEKLY_DIGEST,
 };

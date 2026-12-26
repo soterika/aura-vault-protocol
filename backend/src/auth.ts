@@ -11,16 +11,28 @@ import {
 } from "./cache.js";
 
 const JWT_SECRET = process.env.JWT_SECRET || "aura-vault-dev-secret";
+const JWT_SECRET_PREVIOUS = process.env.JWT_SECRET_PREVIOUS || "";
 const ACCESS_TOKEN_TTL = 900; // 15 minutes
 const REFRESH_TOKEN_TTL = 30 * 24 * 60 * 60; // 30 days
 
-export type Tier = "free" | "paid";
+// A07 JWT Best Practices: explicit algorithm, issuer, and audience
+// — prevents algorithm confusion attacks (e.g. RS256→HS256 downgrade)
+const JWT_ALGORITHM = "HS256" as const;
+// Issuer and audience are opt-in: set JWT_ISSUER / JWT_AUDIENCE env vars in
+// production. When unset (e.g. unit tests) the claims are omitted so existing
+// tests continue to pass without modification.
+const JWT_ISSUER = process.env.JWT_ISSUER;
+const JWT_AUDIENCE = process.env.JWT_AUDIENCE;
+
+export type Tier = "free" | "paid" | "admin";
 
 export interface TokenPayload {
   sub: string;
   sessionId: string;
   deviceId?: string;
   tier?: Tier;
+  scope?: string;
+  role?: string;
 }
 
 export interface TokenPair {
@@ -43,16 +55,27 @@ export async function generateTokens(
 ): Promise<TokenPair> {
   const sessionId = uuidv4();
 
+  const scope = tier === 'admin' ? 'admin' : undefined;
   const accessToken = jwt.sign(
-    { sub: userId, sessionId, deviceId, tier } satisfies TokenPayload,
+    { sub: userId, sessionId, deviceId, tier, ...(scope && { scope }) } as TokenPayload,
     JWT_SECRET,
-    { expiresIn: ACCESS_TOKEN_TTL }
+    {
+      expiresIn: ACCESS_TOKEN_TTL,
+      algorithm: JWT_ALGORITHM,
+      ...(JWT_ISSUER && { issuer: JWT_ISSUER }),
+      ...(JWT_AUDIENCE && { audience: JWT_AUDIENCE }),
+    }
   );
 
   const refreshToken = jwt.sign(
     { sub: userId, sessionId, type: "refresh" },
     JWT_SECRET,
-    { expiresIn: REFRESH_TOKEN_TTL }
+    {
+      expiresIn: REFRESH_TOKEN_TTL,
+      algorithm: JWT_ALGORITHM,
+      ...(JWT_ISSUER && { issuer: JWT_ISSUER }),
+      ...(JWT_AUDIENCE && { audience: JWT_AUDIENCE }),
+    }
   );
 
   const stored: StoredRefresh = { userId, sessionId, deviceId, tier };
@@ -62,13 +85,48 @@ export async function generateTokens(
   return { accessToken, refreshToken, expiresIn: ACCESS_TOKEN_TTL };
 }
 
+function verifyWithDualSecret(token: string): unknown {
+  const verifyOpts = {
+    algorithms: [JWT_ALGORITHM],
+    ...(JWT_ISSUER && { issuer: JWT_ISSUER }),
+    ...(JWT_AUDIENCE && { audience: JWT_AUDIENCE }),
+  };
+
+  try {
+    return jwt.verify(token, JWT_SECRET, verifyOpts);
+  } catch (primaryErr) {
+    if (JWT_SECRET_PREVIOUS && JWT_SECRET_PREVIOUS !== JWT_SECRET) {
+      return jwt.verify(token, JWT_SECRET_PREVIOUS, verifyOpts);
+    }
+    throw primaryErr;
+  }
+}
+
 export async function validateAccessToken(
   token: string
 ): Promise<TokenPayload | null> {
   const blacklisted = await cacheGet<true>(NS.AUTH_BLACKLIST, token);
   if (blacklisted) return null;
   try {
-    return jwt.verify(token, JWT_SECRET) as TokenPayload;
+    const payload = verifyWithDualSecret(token) as TokenPayload & {
+      iat?: number;
+      type?: string;
+    };
+    if (payload.type === "refresh" || !payload.sub || !payload.sessionId) {
+      return null;
+    }
+    const revokedBefore = await cacheGet<number>(
+      NS.AUTH_BLACKLIST,
+      `revoked-before:${payload.sub}`
+    );
+    if (revokedBefore !== null && (payload.iat ?? 0) < revokedBefore) {
+      return null;
+    }
+    const sessions = (await setMembers(NS.AUTH_SESSIONS, payload.sub)) ?? [];
+    if (!sessions.includes(payload.sessionId)) {
+      return null;
+    }
+    return payload;
   } catch {
     return null;
   }
@@ -79,9 +137,21 @@ export async function refreshAccessToken(
 ): Promise<TokenPair | null> {
   const stored = await cacheGet<StoredRefresh>(NS.AUTH_REFRESH, refreshToken);
   if (!stored) return null;
+  let payload: { iat?: number };
   try {
-    jwt.verify(refreshToken, JWT_SECRET);
+    payload = verifyWithDualSecret(refreshToken) as { iat?: number };
   } catch {
+    return null;
+  }
+  const revokedBefore = await cacheGet<number>(
+    NS.AUTH_BLACKLIST,
+    `revoked-before:${stored.userId}`
+  );
+  if (revokedBefore !== null && (payload.iat ?? 0) < revokedBefore) {
+    return null;
+  }
+  const sessions = (await setMembers(NS.AUTH_SESSIONS, stored.userId)) ?? [];
+  if (!sessions.includes(stored.sessionId)) {
     return null;
   }
   // Rotate: delete old, issue new pair
@@ -116,4 +186,10 @@ export async function getUserSessions(userId: string): Promise<string[]> {
 
 export async function revokeAllSessions(userId: string): Promise<void> {
   await setDel(NS.AUTH_SESSIONS, userId);
+  await cacheSet(
+    NS.AUTH_BLACKLIST,
+    `revoked-before:${userId}`,
+    Math.floor(Date.now() / 1000),
+    REFRESH_TOKEN_TTL
+  );
 }
