@@ -14,7 +14,7 @@
  * Auth guard: if wallet is not connected, shows a "connect wallet" prompt.
  */
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect, useId } from "react";
 import DataTable, { type ColumnDef } from "./DataTable";
 import {
   useGovernanceProposals,
@@ -53,6 +53,8 @@ const STATUS_CONFIG: Record<
     className:
       "bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300",
   },
+  Expired: { label: "Expired", className: "bg-zinc-100 text-zinc-800" },
+  Cancelled: { label: "Cancelled", className: "bg-zinc-100 text-zinc-800" },
   Rejected: {
     label: "Rejected",
     className: "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300",
@@ -102,7 +104,7 @@ function buildTimeline(p: GovernanceProposal): TimelineStep[] {
     },
     {
       label: "Executed",
-      date: p.status === "Executed" ? p.executableAt : null,
+      date: null,
       reached: p.status === "Executed",
     },
   ];
@@ -170,6 +172,32 @@ interface ProposalCardProps {
   token: string | null;
 }
 
+const terminal = new Set<ProposalStatus>(["Executed", "Rejected", "Expired", "Cancelled"]);
+
+function currentProposal(p: GovernanceProposal, now: number): GovernanceProposal {
+  if (terminal.has(p.status)) return p;
+  if (p.expiresAt && Date.parse(p.expiresAt) <= now) return { ...p, status: "Expired" };
+  const unlock = p.timelockExpiresAt ?? p.executableAt;
+  if (!p.thresholdMet || p.votesFor < p.requiredSignatures) return { ...p, status: "Pending" };
+  const ready = unlock ? Date.parse(unlock) <= now : p.status === "Executable";
+  return { ...p, executableAt: unlock, status: ready ? "Executable" : "TimelockActive" };
+}
+
+function conditions(p: GovernanceProposal) {
+  const remaining = p.requiredSignatures - p.votesFor;
+  switch (p.status) {
+    case "Executed": return "Executed. No further action is needed.";
+    case "Cancelled": return "Cancelled. Voting and execution are closed.";
+    case "Rejected": return "Rejected. Voting and execution are closed.";
+    case "Expired": return "Expired. The proposal deadline passed.";
+    case "Pending": return remaining > 0
+      ? `Execution requires ${remaining} more signature${remaining === 1 ? "" : "s"}.`
+      : "Waiting for signature verification.";
+    case "TimelockActive": return "Enough signatures. Voting is closed. Execution must wait for the timelock to end.";
+    case "Executable": return "Enough signatures. Voting is closed. You can execute now.";
+  }
+}
+
 function ProposalCard({ proposal, walletAddress, token }: ProposalCardProps) {
   const { network } = useWalletStore();
   const [txError, setTxError] = useState<string | null>(null);
@@ -182,13 +210,12 @@ function ProposalCard({ proposal, walletAddress, token }: ProposalCardProps) {
     ? proposal.signers.includes(walletAddress)
     : false;
 
-  const canVote =
-    !hasVoted &&
-    proposal.status !== "Executed" &&
-    proposal.status !== "Rejected" &&
-    !proposal.thresholdMet;
-
-  const canExecute = proposal.status === "Executable";
+  const descriptionId = useId();
+  const closed = terminal.has(proposal.status);
+  const busy = voteMutation.isPending || executeMutation.isPending;
+  const canVote = proposal.status === "Pending" && !hasVoted && !busy &&
+    proposal.votesFor < proposal.requiredSignatures && !proposal.thresholdMet;
+  const canExecute = proposal.status === "Executable" && !busy;
 
   // ── Simulate Freighter signing ──────────────────────────────────────────
   // In production, this would call:
@@ -282,6 +309,7 @@ function ProposalCard({ proposal, walletAddress, token }: ProposalCardProps) {
           <div
             className="h-2 rounded-full bg-zinc-100 dark:bg-zinc-800 overflow-hidden"
             role="progressbar"
+            aria-label="Signatures"
             aria-valuenow={proposal.votesFor}
             aria-valuemin={0}
             aria-valuemax={proposal.requiredSignatures}
@@ -297,6 +325,16 @@ function ProposalCard({ proposal, walletAddress, token }: ProposalCardProps) {
             />
           </div>
         </div>
+      </div>
+
+      <div id={descriptionId} className="mt-3 space-y-1 text-sm">
+        <p role="status">{conditions(proposal)}</p>
+        {proposal.status === "TimelockActive" && (
+          <p>Timelock ends {proposal.executableAt ? new Date(proposal.executableAt).toUTCString() : "at an unannounced time"}</p>
+        )}
+        {proposal.expiresAt && <p>Proposal deadline {new Date(proposal.expiresAt).toUTCString()}</p>}
+        {!closed && hasVoted && <p>You already signed this proposal.</p>}
+        {busy && <p>Wait for the current request to finish.</p>}
       </div>
 
       {/* Timeline */}
@@ -320,19 +358,6 @@ function ProposalCard({ proposal, walletAddress, token }: ProposalCardProps) {
             day: "numeric",
           })}
         </span>
-        {proposal.executableAt && proposal.status !== "Executed" && (
-          <span>
-            {proposal.status === "TimelockActive"
-              ? "Executable at: "
-              : "Was executable: "}
-            {new Date(proposal.executableAt).toLocaleString(undefined, {
-              month: "short",
-              day: "numeric",
-              hour: "2-digit",
-              minute: "2-digit",
-            })}
-          </span>
-        )}
       </div>
 
       {/* Feedback messages */}
@@ -354,29 +379,15 @@ function ProposalCard({ proposal, walletAddress, token }: ProposalCardProps) {
       )}
 
       {/* Action buttons */}
-      {proposal.status !== "Executed" && proposal.status !== "Rejected" && (
+      {!closed && (
         <div className="mt-4 flex flex-wrap gap-3">
           {/* Vote button */}
           <button
             type="button"
-            onClick={() => void handleVote()}
-            disabled={
-              !canVote ||
-              voteMutation.isPending ||
-              !walletAddress ||
-              !token
-            }
+            onClick={canVote ? () => void handleVote() : undefined}
             aria-disabled={!canVote}
-            title={
-              hasVoted
-                ? "You have already voted"
-                : proposal.thresholdMet
-                ? "Threshold already reached"
-                : !walletAddress
-                ? "Connect your wallet to vote"
-                : undefined
-            }
-            className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm transition-all hover:bg-indigo-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:opacity-40"
+            aria-describedby={descriptionId}
+            className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm transition-all hover:bg-indigo-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600 aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
           >
             {voteMutation.isPending ? (
               <>
@@ -412,19 +423,10 @@ function ProposalCard({ proposal, walletAddress, token }: ProposalCardProps) {
           {/* Execute button */}
           <button
             type="button"
-            onClick={() => void handleExecute()}
-            disabled={
-              !canExecute || executeMutation.isPending || !token
-            }
+            onClick={canExecute ? () => void handleExecute() : undefined}
             aria-disabled={!canExecute}
-            title={
-              !canExecute
-                ? proposal.status === "TimelockActive"
-                  ? `Timelock active until ${proposal.executableAt ? new Date(proposal.executableAt).toLocaleString() : "unknown"}`
-                  : "Proposal cannot be executed yet"
-                : undefined
-            }
-            className="inline-flex items-center gap-2 rounded-lg border border-zinc-200 bg-white px-4 py-2 text-sm font-medium text-zinc-700 shadow-sm transition-all hover:bg-zinc-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+            aria-describedby={descriptionId}
+            className="inline-flex items-center gap-2 rounded-lg border border-zinc-200 bg-white px-4 py-2 text-sm font-medium text-zinc-700 shadow-sm transition-all hover:bg-zinc-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600 aria-disabled:cursor-not-allowed aria-disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
           >
             {executeMutation.isPending ? (
               <>
@@ -501,7 +503,20 @@ export function GovernanceDashboard({ token }: GovernanceDashboardProps) {
   // Real-time updates via SSE
   useGovernanceSSE(token ?? "", { chain: network });
 
-  const proposals = data?.data?.proposals ?? [];
+  const [, refreshClock] = useState(0);
+  const now = Date.now();
+  const rows = data?.data?.proposals ?? [];
+  const deadlines = rows.flatMap((p) => [p.expiresAt, p.timelockExpiresAt ?? p.executableAt])
+    .map((value) => Date.parse(value ?? "")).filter((value) => value > now);
+  const nextDeadline = Math.min(...deadlines);
+  useEffect(() => {
+    if (!Number.isFinite(nextDeadline)) return;
+    const timer = setTimeout(() => refreshClock((tick) => tick + 1),
+      Math.min(nextDeadline - Date.now(), 2147483647));
+    return () => clearTimeout(timer);
+  }, [nextDeadline, now]);
+  const proposals = rows.map((p) => currentProposal(p, now))
+    .filter((p) => !statusFilter || p.status === statusFilter);
   const total = data?.data?.total ?? 0;
 
   // ── Not authenticated ───────────────────────────────────────────────────

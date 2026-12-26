@@ -94,7 +94,11 @@ stellar contract invoke \
   --source YOUR_SECRET_KEY \
   --rpc-url https://soroban-testnet.stellar.org \
   --network-passphrase "Test SDF Network ; September 2015" \
-  -- initialize --admin YOUR_PUBLIC_KEY
+  -- initialize \
+  --admin YOUR_PUBLIC_KEY \
+  --underlying_token GTOKEN_CONTRACT_ADDRESS \
+  --signers '["GSIGNER1_ADDRESS","GSIGNER2_ADDRESS","GSIGNER3_ADDRESS"]' \
+  --decimals 7
 ```
 
 ### 4. Configure Frontend

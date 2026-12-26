@@ -7,6 +7,8 @@ const MAX_REGISTERED_KEEPERS: u32 = 256;
 const MAX_LEADERBOARD_LIMIT: u32 = 20;
 
 fn registered(env: &Env) -> Vec<Address> {
+    #[cfg(test)]
+    tests::READS.with(|reads| reads.set(reads.get() + 1));
     env.storage().instance().get(&DataKey::KeeperList).unwrap_or(Vec::new(env))
 }
 
@@ -46,6 +48,8 @@ pub fn register(env: &Env, address: Address) -> Result<KeeperRecord, VaultError>
 }
 
 pub fn stats(env: &Env, address: Address) -> Option<KeeperRecord> {
+    #[cfg(test)]
+    tests::READS.with(|reads| reads.set(reads.get() + 1));
     let key = DataKey::KeeperRecord(address);
     let result = env.storage().persistent().get(&key);
     if result.is_some() {
@@ -92,9 +96,14 @@ pub fn record_harvest(env: &Env, address: &Address, amount: i128) -> Result<(), 
     Ok(())
 }
 
+/// Rank by descending cumulative yield. Earlier registrations win ties,
+/// including when only some tied keepers fit within the limit.
 pub fn top(env: &Env, limit: u32) -> Vec<KeeperRecord> {
     let limit = core::cmp::min(limit, MAX_LEADERBOARD_LIMIT);
     let mut result: Vec<KeeperRecord> = Vec::new(env);
+    if limit == 0 {
+        return result;
+    }
     for address in registered(env).iter() {
         let Some(record) = stats(env, address) else { continue };
         let mut index = 0;
@@ -112,4 +121,53 @@ pub fn top(env: &Env, limit: u32) -> Vec<KeeperRecord> {
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+    use core::cell::Cell;
+    use soroban_sdk::testutils::Address as _;
+
+    // Count logical registry and record reads, including instance storage.
+    std::thread_local! {
+        pub(super) static READS: Cell<u32> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn leaderboard_read_budget() {
+        let env = Env::default();
+        let contract = env.register(crate::AuraVault, ());
+        env.as_contract(&contract, || {
+            let mut empty_cost = None;
+            let mut records = Vec::new(&env);
+            for size in [0, 1, MAX_LEADERBOARD_LIMIT + 1] {
+                while records.len() < size {
+                    let address = Address::generate(&env);
+                    record_harvest(&env, &address, i128::from(records.len() + 1)).unwrap();
+                    records.push_back(stats(&env, address).unwrap());
+                }
+                for limit in [0, 1, u32::MAX] {
+                    READS.with(|reads| reads.set(0));
+                    env.cost_estimate().budget().reset_default();
+                    let result = top(&env, limit);
+                    let cpu = env.cost_estimate().budget().cpu_instruction_cost();
+                    let memory = env.cost_estimate().budget().memory_bytes_cost();
+                    let reads = READS.with(Cell::get);
+                    if limit == 0 {
+                        assert_eq!(reads, 0);
+                        assert_eq!(*empty_cost.get_or_insert((cpu, memory)), (cpu, memory));
+                    } else {
+                        assert_eq!(reads, 1 + size);
+                    }
+                    assert_eq!(result.len(), size.min(limit).min(MAX_LEADERBOARD_LIMIT));
+                    for i in 0..result.len() {
+                        assert_eq!(result.get(i), records.get(size - i - 1));
+                    }
+                }
+            }
+        });
+    }
 }

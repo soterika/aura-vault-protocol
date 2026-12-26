@@ -76,13 +76,56 @@ they affect integrators or release behavior.
 
 ### Internationalization
 
-The App Router uses `next-intl` with locale routes under `frontend/src/app/[locale]`.
-Add or update translation keys in every supported locale file under
-`frontend/src/locales/` (`en`, `es`, `fr`, `de`, `zh`, and `ar`), and use the
-translation hook in user-facing components instead of adding new hardcoded
-English labels. Use `Intl.NumberFormat` and `Intl.DateTimeFormat` for locale-
-sensitive numbers and dates. Include a translation update with UI changes so
-the English fallback and translated routes stay in sync.
+Start with [English](frontend/src/locales/en.json), the [default locale](frontend/src/i18n/routing.ts).
+Use a feature namespace and follow its existing key style. For example,
+[NotificationCenter](frontend/src/components/notifications.tsx) calls
+`useTranslations("notifications")` and
+`t("unread_aria", { count: unreadCount })` for
+`notifications.unread_aria` ("Notifications, {count} unread"). Keep the
+same key path and case-sensitive argument names in every file under
+[locales](frontend/src/locales/) — en, ar, de, es, fr and zh. Translate
+the full sentence so translators can move arguments. Preserve financial
+units and use locale formatters for numbers and dates.
+
+#### Preview a count and a wallet address
+
+1. Temporarily add a sibling of `unread_aria` in English.
+
+   ```json
+   "wallet_updates": "{address}: {count, plural, one {# update} other {# updates}}"
+   ```
+
+   Use these values for Spanish and Arabic respectively.
+
+   ```text
+   {address}: {count, plural, one {# actualización} other {# actualizaciones}}
+   {address}: {count, plural, zero {لا تحديثات} one {تحديث واحد} two {تحديثان} few {# تحديثات} many {# تحديثًا} other {# تحديث}}
+   ```
+
+2. Render this temporary line inside the notification component where
+   `t` is in scope. Pass a number so ICU selects the locale's plural
+   category. Keep `other` in every language. The `#` formats the count.
+
+   ```tsx
+   <span>{t("wallet_updates", { count: 3, address: "\u2066GABC123…XYZ9\u2069" })}</span>
+   ```
+
+3. Run `cd frontend && npm run dev` and open `/en`, `/es` and `/ar` on
+   the printed origin. Try 0, 1, 2, 3, 11 and 100 to cover Arabic's six
+   forms. Compare Spanish and English singular and plural at 1 and 2.
+   Inspect [the root layout](frontend/src/app/layout.tsx) in DevTools.
+   Arabic should have `lang="ar" dir="rtl"`. Check alignment, wrapping
+   and punctuation at phone width with a full dummy address. The Unicode
+   isolates keep the address left to right. Compare its first and last
+   characters with the input and keep isolation marks out of copy actions.
+   For a separate address element use `<bdi dir="ltr">`.
+4. Remove just the Spanish sample key and reload `/es`. Look for a
+   missing-message diagnostic and the key path in the UI.
+   [Request configuration](frontend/src/i18n/request.ts) defaults an
+   unsupported request locale to English but loads only one catalog.
+   A missing key has no automatic English translation. Restore the key,
+   then remove all preview edits. Before submitting real copy, compare
+   all six diffs for matching paths and placeholders.
 
 ### JavaScript and TypeScript
 

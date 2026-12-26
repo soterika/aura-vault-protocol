@@ -34,6 +34,8 @@ export type ProposalStatus =
   | "TimelockActive"
   | "Executable"
   | "Executed"
+  | "Expired"
+  | "Cancelled"
   | "Rejected";
 
 export interface GovernanceProposal {
@@ -46,6 +48,7 @@ export interface GovernanceProposal {
   thresholdMet: boolean;
   timelockStartedAt: string | null;
   timelockExpiresAt: string | null;
+  expiresAt?: string | null;
   executableAt: string | null;
   votesFor: number;
   votesAgainst: number;

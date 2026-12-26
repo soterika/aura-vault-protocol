@@ -23,7 +23,7 @@
  *  - onToggle         optional callback after a successful toggle
  */
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 export interface AdminPauseControlsProps {
   /** Current vault pause state. `undefined` = loading; controls disabled. */
@@ -54,13 +54,16 @@ export default function AdminPauseControls({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const statusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const adminAddress = process.env.NEXT_PUBLIC_ADMIN_ADDRESS;
+  useEffect(() => {
+    return () => {
+      if (statusTimerRef.current) {
+        clearTimeout(statusTimerRef.current);
+      }
+    };
+  }, []);
 
-  // Only render for the admin.
-  if (!isAdminAddress(connectedAddress, adminAddress)) return null;
-
-  // eslint-disable-next-line react-hooks/rules-of-hooks
   const handleToggle = useCallback(async () => {
     if (isPaused === undefined || pending) return;
 
@@ -71,7 +74,8 @@ export default function AdminPauseControls({
     // Retrieve the access token stored by the auth flow (JWT login).
     const token =
       typeof localStorage !== "undefined"
-        ? localStorage.getItem("accessToken")
+        ? localStorage.getItem("aura_access_token") ||
+          localStorage.getItem("accessToken")
         : null;
 
     setPending(true);
@@ -100,7 +104,13 @@ export default function AdminPauseControls({
 
       const newState = !isPaused;
       setSuccessMsg(newState ? "Vault paused." : "Vault unpaused.");
-      setTimeout(() => setSuccessMsg(null), 4_000);
+      if (statusTimerRef.current) {
+        clearTimeout(statusTimerRef.current);
+      }
+      statusTimerRef.current = setTimeout(() => {
+        setSuccessMsg(null);
+        statusTimerRef.current = null;
+      }, 4_000);
       onToggle?.(newState);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Action failed.");
@@ -108,6 +118,11 @@ export default function AdminPauseControls({
       setPending(false);
     }
   }, [isPaused, pending, onToggle]);
+
+  const adminAddress = process.env.NEXT_PUBLIC_ADMIN_ADDRESS;
+
+  // Only render for the admin.
+  if (!isAdminAddress(connectedAddress, adminAddress)) return null;
 
   const isUnpausing = isPaused === true;
   const label = isUnpausing ? "Unpause Vault" : "Pause Vault";

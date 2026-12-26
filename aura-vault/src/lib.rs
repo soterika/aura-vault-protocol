@@ -30,16 +30,22 @@
 //! [`VaultError::ZeroAmount`]: crate::VaultError::ZeroAmount
 #![no_std]
 
+mod batch;
 mod errors;
 mod fee;
 mod governance;
+mod keeper;
+pub use storage::KeeperRecord;
 mod interface;
 mod share_math;
 mod storage;
+mod strategy;
 
 pub use errors::VaultError;
 pub use storage::VaultState;
 
+#[cfg(test)]
+mod batch_test;
 #[cfg(test)]
 mod cei_fuzz_test;
 #[cfg(test)]
@@ -52,6 +58,9 @@ mod mutation_regression_test;
 mod security_attacks;
 #[cfg(test)]
 mod event_test;
+#[cfg(test)]
+#[path = "event_snapshots/upgrade.rs"]
+mod event_upgrade;
 #[cfg(test)]
 mod harvest_cooldown_test;
 #[cfg(test)]
@@ -1770,6 +1779,11 @@ impl AuraVault {
         storage::get_withdrawal_entry(&env, entry_id)
     }
     // -----------------------------------------------------------------------
+    /// Return up to 20 keepers ranked by harvested yield.
+    pub fn top_keepers(env: Env, limit: u32) -> soroban_sdk::Vec<KeeperRecord> {
+        keeper::top(&env, limit)
+    }
+
     /// Inject underlying-token yield into the vault without minting new shares.
     ///
     /// Any keeper may call this to increase `total_deposited`, which raises the
@@ -3820,7 +3834,7 @@ impl AuraVault {
     /// Returns the status of a governance proposal as a human-readable string,
     /// or `None` if the proposal ID does not exist.
     ///
-    /// Possible values: `"Pending"`, `"Approved"`, `"Executed"`, `"Rejected"`.
+    /// Possible values: `"Pending"`, `"Approved"`, `"Executed"`, `"Cancelled"`, `"Rejected"`.
     ///
     /// Read-only view; no authorisation required.
     pub fn proposal_status(env: Env, proposal_id: u64) -> Option<soroban_sdk::String> {
@@ -3829,7 +3843,13 @@ impl AuraVault {
             ProposalStatus::Ready => soroban_sdk::String::from_str(&env, "Approved"),
             ProposalStatus::Executed => soroban_sdk::String::from_str(&env, "Executed"),
             ProposalStatus::Expired => soroban_sdk::String::from_str(&env, "Rejected"),
+            ProposalStatus::Cancelled => soroban_sdk::String::from_str(&env, "Cancelled"),
         })
+    }
+
+    /// Persist expiry once after the inclusive deadline.
+    pub fn expire_operation(env: Env, id: u64) -> Result<bool, VaultError> {
+        governance::expire_operation(&env, id)
     }
 
     /// Return all governance proposals that have not expired.

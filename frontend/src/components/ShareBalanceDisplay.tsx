@@ -114,30 +114,23 @@ export function ShareBalanceDisplay({
   const equivalentValue =
     isNaN(sharesNum) || isNaN(priceNum) ? null : sharesNum * priceNum;
 
-  const formattedShares = isNaN(sharesNum)
-    ? "—"
-    : sharesNum.toLocaleString("en-US", {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 4,
-      });
+  const formattedShares =
+    isNaN(sharesNum)
+      ? "—"
+      : sharesNum.toLocaleString(undefined, {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 4,
+        });
 
   const formattedValue =
     equivalentValue == null
       ? "—"
-      : equivalentValue.toLocaleString("en-US", {
+      : equivalentValue.toLocaleString(undefined, {
           minimumFractionDigits: 2,
           maximumFractionDigits: 2,
         });
 
-  const [stale, setStale] = React.useState(false);
-  React.useEffect(() => {
-    const expired = isStale(sharePriceUpdatedAt);
-    setStale(expired);
-    if (expired || sharePriceUpdatedAt == null) return;
-    const delay = sharePriceUpdatedAt + STALE_THRESHOLD_MS - Date.now() + 1;
-    const timer = window.setTimeout(() => setStale(true), delay);
-    return () => window.clearTimeout(timer);
-  }, [sharePriceUpdatedAt]);
+  const stale = isStale(sharePriceUpdatedAt);
 
   // Tooltip formula string
   const formula = `shares × sharePrice = ${tokenSymbol} value`;
@@ -155,13 +148,13 @@ export function ShareBalanceDisplay({
   const primaryFontClass = {
     compact: "text-xs",
     default: "text-sm",
-    large: "text-base",
+    large:   "text-base",
   }[variant];
 
   const secondaryFontClass = {
     compact: "text-[10px]",
     default: "text-xs",
-    large: "text-sm",
+    large:   "text-sm",
   }[variant];
 
   return (
@@ -184,6 +177,7 @@ export function ShareBalanceDisplay({
         data-testid="share-balance-value"
       >
         (≈&nbsp;{formattedValue}&nbsp;{tokenSymbol}
+
         {/* Stale indicator */}
         {stale && (
           <span
@@ -196,6 +190,7 @@ export function ShareBalanceDisplay({
             <span className="text-[10px] leading-none">stale</span>
           </span>
         )}
+
         {/* Conversion tooltip */}
         <ConversionTooltip
           formula={formula}

@@ -19,6 +19,13 @@
  * No horizontal overflow at 375 px viewport.
  */
 
+import { resolveNetwork, stellarExpertTxUrl } from "@/lib/explorerLinks";
+import { getStoredReferralCode, clearReferralCode } from "@/lib/referral";
+import { getHumanReadableError } from "@/lib/errorMessages";
+import { useToast } from "./toast";
+import AddressPickerInput from "./AddressPickerInput";
+import PreSignBreakdown from "./PreSignBreakdown";
+import { ExplorerMenu } from "./ExplorerMenu";
 import {
   useState,
   useEffect,
@@ -26,29 +33,18 @@ import {
   useCallback,
   type TouchEvent,
 } from "react";
-import {
-  AlertCircle,
-  CheckCircle,
-  XCircle,
-  GripHorizontal,
-} from "lucide-react";
-import { getStoredReferralCode, clearReferralCode } from "@/lib/referral";
-import { resolveNetwork, stellarExpertTxUrl } from "@/lib/explorerLinks";
-import { ExplorerMenu } from "./ExplorerMenu";
-import { useToast } from "./toast";
-import PreSignBreakdown from "./PreSignBreakdown";
-import AddressPickerInput from "./AddressPickerInput";
+import { AlertCircle, CheckCircle, XCircle, GripHorizontal } from "lucide-react";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
-type TxType = "deposit" | "withdraw";
-type Step = 1 | 2 | 3;
+type TxType   = "deposit" | "withdraw";
+type Step     = 1 | 2 | 3;
 type TxStatus = "idle" | "pending" | "success" | "error";
 
 interface Props {
-  type: TxType;
-  balance: string;
-  sharePrice?: string;
+  type:                 TxType;
+  balance:              string;
+  sharePrice?:          string;
   sharePriceUpdatedAt?: number;
   /** Issue #262: pre-fill the amount input from a deep-link query param. */
   initialAmount?: string;
@@ -58,7 +54,7 @@ interface Props {
 interface GasEstimate {
   baseFee: string;
   priorityFee: string;
-  totalGas: string;
+  totalGas:    string;
 }
 
 // ─── Small helpers ────────────────────────────────────────────────────────────
@@ -94,29 +90,33 @@ export default function TransactionModal({
   type,
   balance,
   initialAmount,
-  sharePrice,
+  sharePrice = "1.0",
   onClose,
 }: Props) {
   const { info, txSuccess, error: toastError } = useToast();
-  const [step, setStep] = useState<Step>(1);
-  const [amount, setAmount] = useState(initialAmount ?? "");
   const [recipient, setRecipient] = useState("");
   const [recipientErr, setRecipientErr] = useState<string | null>(null);
-  const [amountError, setAmountError] = useState("");
-  const [status, setStatus] = useState<TxStatus>("idle");
-  const [txHash, setTxHash] = useState("");
-  const [txError, setTxError] = useState("");
-  const [gasEstimate, setGasEstimate] = useState<GasEstimate | null>(null);
-  const [gasLoading, setGasLoading] = useState(false);
-  const [retryCount, setRetryCount] = useState(0);
+  useEffect(() => {
+    const opener = document.activeElement;
+    return () => {
+      if (opener instanceof HTMLElement) opener.focus();
+    };
+  }, []);
+  const [step,         setStep]         = useState<Step>(1);
+  const [amount,       setAmount]       = useState(initialAmount ?? "");
+  const [amountError,  setAmountError]  = useState("");
+  const [status,       setStatus]       = useState<TxStatus>("idle");
+  const [txHash,       setTxHash]       = useState("");
+  const [txError,      setTxError]      = useState("");
+  const [gasEstimate,  setGasEstimate]  = useState<GasEstimate | null>(null);
+  const [gasLoading,   setGasLoading]   = useState(false);
+  const [retryCount,   setRetryCount]   = useState(0);
   // Controls CSS exit animation before unmounting
-  const [closing, setClosing] = useState(false);
+  const [closing,      setClosing]      = useState(false);
 
-  const inputRef = useRef<HTMLInputElement>(null);
-  const sheetRef = useRef<HTMLDivElement>(null);
-  const titleId = useRef(
-    `tx-modal-title-${Math.random().toString(36).slice(2)}`,
-  );
+  const inputRef      = useRef<HTMLInputElement>(null);
+  const sheetRef      = useRef<HTMLDivElement>(null);
+  const titleId       = useRef(`tx-modal-title-${Math.random().toString(36).slice(2)}`);
 
   // ── Touch / swipe-down state ─────────────────────────────────────────────
   const touchStartY = useRef<number | null>(null);
@@ -132,15 +132,18 @@ export default function TransactionModal({
     };
   }, []);
 
+  // ── Close with exit animation ─────────────────────────────────────────────
+  const triggerClose = useCallback((outcome?: "success" | "error") => {
+    setClosing(true);
+    setTimeout(() => onClose(outcome), 320);
+  }, [onClose]);
+
   // ── Escape key (desktop) ──────────────────────────────────────────────────
   useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === "Escape") triggerClose();
-    };
+    const handler = (e: KeyboardEvent) => { if (e.key === "Escape") triggerClose(); };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [triggerClose]);
 
   // ── Auto-focus amount input on step 1 ────────────────────────────────────
   useEffect(() => {
@@ -160,7 +163,7 @@ export default function TransactionModal({
       'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
     );
     const first = focusable[0];
-    const last = focusable[focusable.length - 1];
+    const last  = focusable[focusable.length - 1];
 
     const trap = (e: KeyboardEvent) => {
       if (e.key !== "Tab") return;
@@ -210,18 +213,9 @@ export default function TransactionModal({
     if (delta >= SWIPE_THRESHOLD) {
       triggerClose();
     }
-    touchStartY.current = null;
+    touchStartY.current   = null;
     touchCurrentY.current = null;
   };
-
-  // ── Close with exit animation ─────────────────────────────────────────────
-  const triggerClose = useCallback(
-    (outcome?: "success" | "error") => {
-      setClosing(true);
-      setTimeout(() => onClose(outcome), 320);
-    },
-    [onClose],
-  );
 
   // ── Gas estimate ─────────────────────────────────────────────────────────
   async function estimateGas(txAmount: string): Promise<void> {
@@ -236,7 +230,7 @@ export default function TransactionModal({
       setGasEstimate({
         baseFee: data.baseFee ?? "0.001",
         priorityFee: data.priorityFee ?? "0.0005",
-        totalGas: data.totalGas ?? "0.0015",
+        totalGas:    data.totalGas    ?? "0.0015",
       });
     } catch {
       setGasEstimate({
@@ -264,6 +258,7 @@ export default function TransactionModal({
     return true;
   }
 
+  // ── Step navigation ───────────────────────────────────────────────────────
   function validateRecipient(): boolean {
     // Only required for withdrawals
     if (type !== "withdraw") return true;
@@ -280,7 +275,6 @@ export default function TransactionModal({
     return true;
   }
 
-  // ── Step navigation ───────────────────────────────────────────────────────
   async function handleNext() {
     if (step === 1 && validateAmount() && validateRecipient()) {
       await estimateGas(amount);
@@ -293,57 +287,44 @@ export default function TransactionModal({
 
   // ── Submit ────────────────────────────────────────────────────────────────
   async function handleSubmit(retrying = false) {
-    if (!retrying) {
-      setStatus("pending");
-      setTxError("");
-    }
+    setStatus("pending");
+    setTxError("");
+    info(`${label} submitted`, "Waiting for wallet confirmation…");
+    const referralCode = type === "deposit" ? getStoredReferralCode() : null;
     try {
-      const referralCode = type === "deposit" ? getStoredReferralCode() : null;
-      info(`${label} submitted`, "Waiting for wallet confirmation…");
-      const res = await fetch("/api/vault/transactions/submit", {
-        method: "POST",
+      const res  = await fetch("/api/vault/transactions/submit", {
+        method:  "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          type,
-          amount,
-          ...(referralCode && { referralCode }),
-          ...(type === "withdraw" && { recipient: recipient.trim() }),
+        body:    JSON.stringify({
+          type, amount,
+          ...(referralCode ? { referralCode } : {}),
+          ...(type === "withdraw" ? { recipient: recipient.trim() } : {}),
         }),
       });
       const data = await res.json();
-      if (!res.ok)
-        throw new Error(
-          (data as { error?: string }).error ?? "Transaction failed",
-        );
-      const hash = data.hash ?? "";
-      setTxHash(hash);
+      if (!res.ok) throw new Error((data as { error?: string }).error ?? "Transaction failed");
+      if (!data.hash) throw new Error("Transaction hash missing from response");
+      setTxHash(data.hash);
       if (referralCode) clearReferralCode();
-      if (hash)
-        txSuccess(
-          `${label} confirmed!`,
-          stellarExpertTxUrl(hash, resolveNetwork()),
-        );
+      txSuccess(`${label} confirmed!`, stellarExpertTxUrl(data.hash, resolveNetwork()));
       setStatus("success");
       setRetryCount(0);
     } catch (err: unknown) {
-      setTxError(err instanceof Error ? err.message : "Transaction failed");
+      const message = err instanceof Error ? err.message : "Transaction failed";
+      setTxError(message);
+      toastError(`${label} failed`, getHumanReadableError(message));
       setStatus("error");
-      toastError(
-        `${label} failed`,
-        err instanceof Error ? err.message : "Transaction failed",
-      );
       if (retrying) setRetryCount((c) => c + 1);
     }
   }
 
   function handleRetry() {
-    setStatus("idle");
-    setRetryCount((c) => c + 1);
+
     void handleSubmit(true);
   }
 
   // ── Derived values ────────────────────────────────────────────────────────
-  const label = type === "deposit" ? "Deposit" : "Withdraw";
+  const label      = type === "deposit" ? "Deposit" : "Withdraw";
   const balanceNum = parseFloat(balance);
   const amountNum = parseFloat(amount) || 0;
   const totalWithGas = amountNum + parseFloat(gasEstimate?.totalGas ?? "0");
@@ -570,15 +551,6 @@ export default function TransactionModal({
                   </dd>
                 </div>
 
-                {type === "withdraw" && recipient && (
-                  <div className="flex justify-between text-sm">
-                    <dt className="text-zinc-500">Recipient</dt>
-                    <dd className="font-mono text-xs text-zinc-700 dark:text-zinc-300 break-all text-right max-w-[60%]">
-                      {recipient}
-                    </dd>
-                  </div>
-                )}
-
                 {gasLoading ? (
                   <div className="flex justify-between text-sm">
                     <dt className="text-zinc-500">Est. Gas</dt>
@@ -636,12 +608,9 @@ export default function TransactionModal({
                 </p>
               )}
 
-              {totalWithGas > balanceNum || gasLoading ? (
-                <button
-                  type="button"
-                  className={btnSecondary}
-                  onClick={() => setStep(1)}
-                >
+              {type === "withdraw" && <p className="break-all">Recipient: {recipient}</p>}
+              {gasLoading || totalWithGas > balanceNum ? (
+                <button type="button" onClick={() => setStep(1)} className={btnSecondary}>
                   Back
                 </button>
               ) : (
@@ -691,6 +660,7 @@ export default function TransactionModal({
                   </p>
                   <p className="text-xs text-zinc-500">
                     Tx:{" "}
+                    <ExplorerMenu type="tx" value={txHash} />
                     <span data-cy="modal-tx-hash" className="font-mono">
                       {txHash && <ExplorerMenu type="tx" value={txHash} />}
                     </span>

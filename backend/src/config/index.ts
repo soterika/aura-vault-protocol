@@ -110,6 +110,10 @@ const envSchema = z.object({
     .optional()
     .default("postgres://aura:changeme@localhost:5432/auravault_test"),
   DATABASE_REPLICA_URL: optionalStr,
+  PG_POOL_MIN: positiveInt(2),
+  PG_POOL_MAX: positiveInt(10),
+  PG_IDLE_TIMEOUT_MS: positiveInt(30_000),
+  PG_CONNECTION_TIMEOUT_MS: positiveInt(5_000),
 
   // ── Stellar ────────────────────────────────────────────────────────────────
   HORIZON_URL: z
@@ -328,6 +332,10 @@ export type GasConfig = typeof gasConfig;
 export const databaseConfig = {
   url: env.DATABASE_URL,
   replicaUrl: env.DATABASE_REPLICA_URL,
+  poolMin: env.PG_POOL_MIN,
+  poolMax: env.PG_POOL_MAX,
+  idleTimeoutMs: env.PG_IDLE_TIMEOUT_MS,
+  connectionTimeoutMs: env.PG_CONNECTION_TIMEOUT_MS,
 } as const;
 
 export type DatabaseConfig = typeof databaseConfig;

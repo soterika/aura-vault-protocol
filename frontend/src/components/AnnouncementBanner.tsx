@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { X } from "lucide-react";
 
 export type BannerType = "info" | "warning" | "critical";
@@ -30,21 +30,9 @@ function saveDismissed(ids: Set<string>) {
 }
 
 async function fetchAnnouncements(): Promise<Announcement[]> {
-  try {
-    const res = await fetch("/api/v1/announcements");
-    if (!res.ok) throw new Error("fetch failed");
-    return res.json();
-  } catch {
-    // Fallback mock data when endpoint is unavailable
-    return [
-      {
-        id: "ann-001",
-        type: "info",
-        title: "New Feature: Harvest Analytics",
-        message: "View detailed yield breakdowns in your portfolio dashboard.",
-      },
-    ];
-  }
+  const res = await fetch("/api/v1/announcements");
+  if (!res.ok) throw new Error(`fetch failed: ${res.status}`);
+  return res.json();
 }
 
 const bannerStyles: Record<BannerType, string> = {
@@ -65,12 +53,61 @@ export default function AnnouncementBanner() {
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
   const [mounted, setMounted] = useState(false);
+  const [isStale, setIsStale] = useState(false);
+
+  const inFlightRef = useRef<Promise<void> | null>(null);
+  const latestRequestIdRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  const refreshAnnouncements = useCallback(() => {
+    if (inFlightRef.current) {
+      return inFlightRef.current;
+    }
+
+    const requestId = ++latestRequestIdRef.current;
+
+    const promise = fetchAnnouncements()
+      .then((data) => {
+        if (!isMountedRef.current || requestId !== latestRequestIdRef.current) {
+          return;
+        }
+        setAnnouncements(data);
+        setIsStale(false);
+      })
+      .catch(() => {
+        if (!isMountedRef.current || requestId !== latestRequestIdRef.current) {
+          return;
+        }
+        setIsStale(true);
+      })
+      .finally(() => {
+        if (inFlightRef.current === promise) {
+          inFlightRef.current = null;
+        }
+      });
+
+    inFlightRef.current = promise;
+    return promise;
+  }, []);
 
   useEffect(() => {
+    isMountedRef.current = true;
     setDismissed(loadDismissed());
-    fetchAnnouncements().then(setAnnouncements);
     setMounted(true);
-  }, []);
+    void refreshAnnouncements();
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void refreshAnnouncements();
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      isMountedRef.current = false;
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [refreshAnnouncements]);
 
   // Avoid SSR mismatch — render nothing until client hydration
   if (!mounted) return null;
@@ -105,6 +142,14 @@ export default function AnnouncementBanner() {
             <span className="font-semibold">{ann.title}</span>
             {ann.message && (
               <span className="ml-1.5 opacity-80">{ann.message}</span>
+            )}
+            {isStale && (
+              <span
+                data-testid="stale-indicator"
+                className="ml-2 inline-block rounded bg-black/10 dark:bg-white/10 px-1.5 py-0.5 text-xs font-medium"
+              >
+                Stale
+              </span>
             )}
           </div>
           {ann.type !== "critical" && (

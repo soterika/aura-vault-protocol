@@ -1,5 +1,74 @@
 # Operations & Monitoring Guide
 
+## Governance parameter changes
+
+[The listener](backend/src/events.ts) counts decoded events in process memory.
+The default [API](backend/src/index.ts) neither starts it nor includes
+`getParameterChangeMetrics()` in [the metrics handler](backend/src/metrics.ts).
+The standalone listener opens no HTTP port. For scraping, run the listener
+in the exporter process and expose the helper's output there. Emit each
+family's HELP and TYPE lines only once (the helper repeats them for
+multiple names, which can break ingestion). Check the actual target first.
+
+```sh
+# From backend/ with dependencies installed, inspect the fresh helper
+npx tsx -e 'import {getParameterChangeMetrics} from "./src/events.ts"; console.log(getParameterChangeMetrics())'
+# Supply the configured exporter URL and token
+curl -fsS -H "Authorization: Bearer $METRICS_TOKEN" "$METRICS_URL" |
+  grep '^aura_vault_parameter_changes_'
+```
+
+A fresh process exposes only the first sample at zero. After three events
+the sample lines might read
+
+```text
+aura_vault_parameter_changes_total 3
+aura_vault_parameter_changes_by_name_total{param="fee"} 2
+aura_vault_parameter_changes_by_name_total{param="cap"} 1
+```
+
+Replace the example job with the listener's scrape job. Run these expressions
+separately. Select one instance if replicas replay the same events.
+
+```promql
+sum by (param) (increase(aura_vault_parameter_changes_by_name_total{job="listener"}[15m]))
+increase(aura_vault_parameter_changes_total{job="listener"}[15m])
+resets(aura_vault_parameter_changes_total{job="listener"}[15m])
+min_over_time(up{job="listener"}[15m])
+absent_over_time(up{job="listener"}[15m])
+absent_over_time(aura_vault_parameter_changes_total{job="listener"}[15m])
+```
+
+Apply increase before summing so each counter decrease is handled as a reset.
+It needs two samples and extrapolates to window edges, so results may be
+fractional. The first event creates a label already at one and may be invisible
+to increase. Never fill missing labels with zero.
+
+### Example fixture and expected readings
+
+Use one target, one scrape per minute and evaluate at each interval end.
+Arrows show changes within the interval. Hold the last value between changes.
+
+| Minutes | up | Total | fee | cap | Interpretation |
+| --- | --- | --- | --- | --- | --- |
+| 1–15 | 1 | 3 → 5 at minute 8 | 2 → 3 | 1 → 2 | Both parameters increased once |
+| 16–30 | 1 | 5 | 3 | 2 | Zero increases, consistent with quiet polling |
+| 31–45 | 1 | 5 → 0 at 35 → 1 at 40 | 3 → absent → 1 | 2 → absent | One observed total reset, one subsequent event. Old cap samples can still appear in the window |
+| 46–60 | 0 | absent | absent | absent | Failed scrapes, total absent, activity unknown |
+| 61–75 | 1 | 1 | 1 | absent | Flat observed counters. No cap baseline since restart |
+
+If discovery drops the target entirely, even up disappears. Check absence
+per expected instance and compare sample counts with the scrape schedule
+for partial gaps. A healthy scrape alone cannot establish poll progress.
+
+### A known event is missing
+
+1. Match the network, contract ID, ledger and transaction against the RPC event and check its first topic is `parameter_changed`.
+2. Check listener configuration (`SOROBAN_RPC_URL`, `CONTRACT_ID`), poll cursor and logs for `rpc_error`, `poll_error` and the decoded parameter name.
+3. Inspect the same process's raw samples above. Check for restarts and first observations. Compare the aggregate with the named counts.
+4. Inspect Prometheus Targets for parse errors, token errors (401), missing API token configuration (503) and gaps. Query raw series before applying dashboard job, instance, param and time filters. Use event logs for exact counts across gaps.
+
+
 ## Loki log-based alerts
 
 `monitoring/loki/rules.yaml` defines Loki Ruler alerts for route-level backend

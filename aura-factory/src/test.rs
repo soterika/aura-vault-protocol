@@ -3,7 +3,7 @@
 extern crate std;
 
 use soroban_sdk::{testutils::Address as _, Address, Env};
-use soroban_sdk::token::StellarAssetClient;
+use soroban_sdk::token::{Client as TokenClient, StellarAssetClient};
 
 use crate::{AuraFactory, AuraFactoryClient, FactoryError};
 
@@ -25,9 +25,8 @@ fn setup() -> (Env, AuraFactoryClient<'static>, Address) {
     (env, factory, admin)
 }
 
-/// Deploy + initialise a factory with a deployment fee (for future fee-path tests).
-#[allow(dead_code)]
-fn setup_with_fee(fee: i128) -> (Env, AuraFactoryClient<'static>, Address, Address) {
+/// Deploy + initialise a factory with a deployment fee and a configured SAC fee token.
+fn setup_with_fee(fee: i128) -> (Env, AuraFactoryClient<'static>, Address, Address, Address) {
     let env = Env::default();
     env.mock_all_auths();
 
@@ -43,8 +42,9 @@ fn setup_with_fee(fee: i128) -> (Env, AuraFactoryClient<'static>, Address, Addre
     StellarAssetClient::new(&env, &xlm_address).mint(&payer, &(fee * 10));
 
     factory.initialize(&admin, &fee);
+    factory.set_fee_token(&admin, &xlm_address);
 
-    (env, factory, admin, payer)
+    (env, factory, admin, payer, xlm_address)
 }
 
 /// Register `count` unique vaults and return their addresses in order.
@@ -311,4 +311,87 @@ fn test_whitelist_before_init_returns_not_initialized() {
     let token = Address::generate(&env);
     let result = factory.try_whitelist_token(&admin, &token, &true);
     assert_eq!(result, Err(Ok(FactoryError::NotInitialized)));
+}
+
+// ---------------------------------------------------------------------------
+// 7. Deployment fee & fee withdrawal
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_deploy_vault_without_fee_token_returns_error() {
+    let (env, factory, admin) = setup();
+    let token = Address::generate(&env);
+    let vault = Address::generate(&env);
+    let caller = Address::generate(&env);
+
+    factory.whitelist_token(&admin, &token, &true);
+    factory.set_deployment_fee(&admin, &1_000_i128);
+
+    let result = factory.try_deploy_vault(&caller, &vault, &token);
+    assert_eq!(result, Err(Ok(FactoryError::FeeTokenNotConfigured)));
+    assert_eq!(factory.vault_count(), 0);
+}
+
+#[test]
+fn test_deploy_vault_with_fee_transfers_fee_token() {
+    let fee = 1_000_i128;
+    let (env, factory, admin, payer, fee_token) = setup_with_fee(fee);
+    let underlying = Address::generate(&env);
+    let vault = Address::generate(&env);
+
+    factory.whitelist_token(&admin, &underlying, &true);
+
+    let token_client = TokenClient::new(&env, &fee_token);
+    let payer_before = token_client.balance(&payer);
+    let factory_before = token_client.balance(&factory.address);
+
+    let returned = factory.deploy_vault(&payer, &vault, &underlying);
+    assert_eq!(returned, vault);
+    assert_eq!(factory.vault_count(), 1);
+    assert_eq!(token_client.balance(&payer), payer_before - fee);
+    assert_eq!(token_client.balance(&factory.address), factory_before + fee);
+}
+
+#[test]
+#[should_panic]
+fn test_deploy_vault_underfunded_caller_panics_and_rolls_back() {
+    let fee = 1_000_i128;
+    let (env, factory, admin, _payer, _fee_token) = setup_with_fee(fee);
+    let underlying = Address::generate(&env);
+    let vault = Address::generate(&env);
+    let broke_caller = Address::generate(&env);
+
+    factory.whitelist_token(&admin, &underlying, &true);
+    factory.deploy_vault(&broke_caller, &vault, &underlying);
+}
+
+#[test]
+fn test_withdraw_fees_admin_transfers_balance_to_recipient() {
+    let fee = 1_000_i128;
+    let (env, factory, admin, payer, fee_token) = setup_with_fee(fee);
+    let underlying = Address::generate(&env);
+    let recipient = Address::generate(&env);
+
+    factory.whitelist_token(&admin, &underlying, &true);
+    factory.deploy_vault(&payer, &Address::generate(&env), &underlying);
+    factory.deploy_vault(&payer, &Address::generate(&env), &underlying);
+
+    let token_client = TokenClient::new(&env, &fee_token);
+    assert_eq!(token_client.balance(&factory.address), fee * 2);
+
+    let withdrawn = factory.withdraw_fees(&admin, &recipient);
+    assert_eq!(withdrawn, fee * 2);
+    assert_eq!(token_client.balance(&factory.address), 0);
+    assert_eq!(token_client.balance(&recipient), fee * 2);
+}
+
+#[test]
+fn test_withdraw_fees_non_admin_returns_unauthorized() {
+    let fee = 1_000_i128;
+    let (env, factory, _admin, _payer, _fee_token) = setup_with_fee(fee);
+    let rando = Address::generate(&env);
+    let recipient = Address::generate(&env);
+
+    let result = factory.try_withdraw_fees(&rando, &recipient);
+    assert_eq!(result, Err(Ok(FactoryError::Unauthorized)));
 }

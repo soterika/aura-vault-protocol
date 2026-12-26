@@ -5,9 +5,20 @@ on:
     - cron: "0 2 * * *"
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
   issues: write
+
+concurrency:
+  group: nightly-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOCKER_BUILDKIT: 1
 
 jobs:
   build:
@@ -21,7 +32,7 @@ jobs:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-unknown-unknown
+          targets: wasm32v1-none
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -38,11 +49,11 @@ jobs:
       - name: Build Soroban contract Wasm
         id: vault
         if: ${{ !cancelled() }}
-        run: cargo build --manifest-path aura-vault/Cargo.toml --target wasm32-unknown-unknown --release
+        run: cargo build --manifest-path aura-vault/Cargo.toml --target wasm32v1-none --release
       - name: Build migration Wasm
         id: migration
         if: ${{ !cancelled() }}
-        run: cargo build --manifest-path aura-migration/Cargo.toml --target wasm32-unknown-unknown --release
+        run: cargo build --manifest-path aura-migration/Cargo.toml --target wasm32v1-none --release
       - name: Export deployable images
         run: docker save aura-vault-backend:nightly aura-vault-frontend:nightly -o nightly-images.tar
       - uses: actions/upload-artifact@v4
@@ -50,8 +61,8 @@ jobs:
           name: deployable-nightly-${{ github.run_number }}
           path: |
             nightly-images.tar
-            aura-vault/target/wasm32-unknown-unknown/release/*.wasm
-            aura-migration/target/wasm32-unknown-unknown/release/*.wasm
+            aura-vault/target/wasm32v1-none/release/*.wasm
+            aura-migration/target/wasm32v1-none/release/*.wasm
           if-no-files-found: error
           retention-days: 14
       - name: Write build summary
@@ -71,7 +82,7 @@ jobs:
           script: |
             const title = `Nightly build failed (${new Date().toISOString().slice(0, 10)})`;
             const body = `The scheduled build failed. Review logs: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
-            const existing = await github.rest.issues.listForRepo({ ...context.repo, state: 'open' });
+            const existing = await github.rest.issues.listForRepo({ ...context.repo, state: 'open', labels: 'nightly-build-failure', per_page: 100 });
             if (!existing.data.some(issue => issue.title === title)) {
               await github.rest.issues.create({ ...context.repo, title, body, labels: ['nightly-build-failure'] });
             }

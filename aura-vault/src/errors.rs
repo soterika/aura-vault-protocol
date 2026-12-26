@@ -19,7 +19,16 @@ use soroban_sdk::contracterror;
 /// | 13–15 | Governance errors |
 /// | 16–19 | Operational / configuration errors |
 /// | 20–23 | Withdrawal queue errors |
-/// | 24    | Circuit-breaker errors |
+/// | 24    | Transfer assertion errors |
+/// | 25–27 | Oracle errors |
+/// | 28–29 | Deposit gate errors |
+/// | 30    | Reentrancy guard |
+/// | 31–32 | Admin transfer errors |
+/// | 33    | Role-based access errors |
+/// | 34    | Circuit-breaker errors |
+/// | 35–41 | Multi-sig / governance operation errors |
+/// | 42–43 | DEX / swap errors |
+/// | 44    | Rate-limit errors |
 ///
 /// # ABI metadata
 ///

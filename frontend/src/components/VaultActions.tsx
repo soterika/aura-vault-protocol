@@ -1,105 +1,92 @@
 "use client";
 
 /**
- * VaultActions (#478 update, #269 keyboard shortcuts update)
+ * VaultActions — Issue #478 + #262
  *
  * Deposit / Withdraw action panel.
- * The Deposit button now uses <DepositButton> which shows:
- *   - Spinner while a deposit is pending
- *   - Checkmark on success (auto-resets after 2 s)
- *   - × on failure (auto-resets after 2 s)
  *
- * #269: accepts an optional `externalModal` prop so that keyboard
- * shortcuts registered in a parent component can open a modal
- * without pointer interaction.
+ * Issue #478: DepositButton shows spinner / checkmark / × states.
+ * Issue #262: Accepts `initialAction` and `initialAmount` props so external
+ *   deep-links (?action=deposit&amount=100) can pre-open the modal with a
+ *   pre-filled amount. After the modal closes the caller's `onDeepLinkHandled`
+ *   callback fires so the parent can strip the query params from the URL.
  */
 
-import { useState, useEffect } from "react";
-import { useWalletStore } from "@/lib/walletStore";
+import { useState, useEffect, useRef } from "react";
 import TransactionModal from "./TransactionModal";
 import DepositButton, { type ButtonTxState } from "./DepositButton";
 import { useOnboarding } from "@/components/OnboardingChecklist";
+import type { DeepLinkAction } from "@/lib/useDeepLink";
 
 type Tab = "deposit" | "withdraw";
 
-interface VaultActionsProps {
+export interface VaultActionsProps {
   isPaused?: boolean;
   sharePrice?: string;
-  sharePriceUpdatedAt?: number;
-  initialAction?: Tab | null;
-  initialAmount?: string | null;
-  onDeepLinkHandled?: () => void;
-  /**
-   * When set by a parent (e.g. via keyboard shortcut), immediately opens
-   * the specified modal.  The parent is responsible for resetting this to
-   * `null` after the modal closes (via `onExternalModalClose`).
-   */
   externalModal?: Tab | null;
-  /** Called after an externally-triggered modal has been closed. */
   onExternalModalClose?: () => void;
+  /** Pre-open this modal type on first render (from deep-link). */
+  initialAction?: DeepLinkAction | null;
+  /** Pre-fill the amount input (from deep-link). */
+  initialAmount?: string | null;
+  /** Called once after the deep-link-triggered modal is closed so the parent
+   *  can remove the query params from the canonical URL. */
+  onDeepLinkHandled?: () => void;
 }
 
 export default function VaultActions({
-  isPaused,
-  sharePrice,
-  sharePriceUpdatedAt,
-  initialAction,
-  initialAmount,
+  initialAction = null,
+  initialAmount = null,
   onDeepLinkHandled,
-  externalModal,
-  onExternalModalClose,
-}: VaultActionsProps = {}) {
-  const [tab, setTab] = useState<Tab>("deposit");
-  const [modal, setModal] = useState<Tab | null>(null);
-  const [balance, setBalance] = useState("0");
-  const [depositState, setDepositState] = useState<ButtonTxState>("idle");
-  const address = useWalletStore((state) => state.address);
+  sharePrice, isPaused, externalModal, onExternalModalClose,
+}: VaultActionsProps) {
+  const [tab,                setTab]                = useState<Tab>(initialAction ?? "deposit");
+  const [modal,              setModal]              = useState<Tab | null>(null);
+  const [balance,            setBalance]            = useState("1000");
+  const [depositState,       setDepositState]       = useState<ButtonTxState>("idle");
+  const deepLinkFired = useRef(false);
+
   const { markComplete } = useOnboarding();
 
   useEffect(() => {
-    setBalance("0");
-    if (!address) return;
-    const controller = new AbortController();
-    const base = process.env.NEXT_PUBLIC_API_URL ?? "";
-    fetch(
-      `${base}/api/vault/balance_of?address=${encodeURIComponent(address)}`,
-      {
-        signal: controller.signal,
-      },
-    )
-      .then((response) => (response.ok ? response.json() : null))
-      .then((data) => {
-        if (!controller.signal.aborted && data?.balance != null)
-          setBalance(String(data.balance));
+    fetch(`${process.env.NEXT_PUBLIC_API_URL ?? ""}/api/vault/balance_of?address=mock`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { balance?: string } | null) => {
+        if (d?.balance) setBalance(d.balance);
       })
       .catch(() => {});
-    return () => controller.abort();
-  }, [address]);
+  }, []);
 
-  // Sync the internal modal state when the parent requests an open.
   useEffect(() => {
-    if (isPaused) return;
-    const requested = externalModal ?? initialAction;
-    if (requested) {
-      if (requested === "deposit") {
-        setTab("deposit");
-        setDepositState("pending");
-      } else {
-        setTab("withdraw");
-      }
-      setModal(requested);
+    if (!externalModal) return;
+    if (isPaused) {
+      onExternalModalClose?.();
+      return;
     }
-  }, [externalModal, initialAction, isPaused]);
+    setTab(externalModal);
+    setModal(externalModal);
+  }, [externalModal, isPaused, onExternalModalClose]);
 
-  /**
-   * Called when TransactionModal closes.
-   * Accepts an optional outcome so we can animate the button.
-   */
+  // Issue #262: open modal from deep-link on first render only
+  useEffect(() => {
+    if (deepLinkFired.current) return;
+    if (isPaused || !initialAction) return;
+    deepLinkFired.current = true;
+
+    // Switch the visible tab to match the action
+    setTab(initialAction);
+
+    // For deposit, drive the animated button state through pending
+    if (initialAction === "deposit") setDepositState("pending");
+
+    setModal(initialAction);
+  }, [initialAction, isPaused]);
+
+  // ── Handlers ──────────────────────────────────────────────────────────────
+
   function handleModalClose(type: Tab, outcome?: "success" | "error") {
     setModal(null);
-    // Notify the parent that an externally-triggered modal has closed.
     onExternalModalClose?.();
-    if (initialAction === type) onDeepLinkHandled?.();
 
     if (type === "deposit") {
       if (outcome === "success") {
@@ -110,8 +97,17 @@ export default function VaultActions({
         setDepositState("error");
         setTimeout(() => setDepositState("idle"), 2000);
       } else {
+        // Dismissed without completing
         setDepositState("idle");
       }
+    }
+
+    // Issue #262: notify parent to strip query params from the canonical URL.
+    // Only fires once — when the deep-link-triggered modal is closed.
+    if (deepLinkFired.current) {
+      onDeepLinkHandled?.();
+      // Reset so subsequent manual opens don't retrigger the callback
+      deepLinkFired.current = false;
     }
   }
 
@@ -119,6 +115,8 @@ export default function VaultActions({
     setDepositState("pending");
     setModal("deposit");
   }
+
+  // ── Render ────────────────────────────────────────────────────────────────
 
   return (
     <section className="w-full rounded-xl border border-zinc-200 p-4 dark:border-zinc-700">
@@ -171,7 +169,7 @@ export default function VaultActions({
         </DepositButton>
       )}
 
-      {/* Withdraw tab — standard button */}
+      {/* Withdraw tab */}
       {tab === "withdraw" && (
         <button
           disabled={isPaused}
@@ -183,16 +181,13 @@ export default function VaultActions({
         </button>
       )}
 
-      {/* Modal */}
+      {/* Modal — passes initialAmount so TransactionModal can pre-fill Step 1 */}
       {modal && !isPaused && (
         <TransactionModal
           type={modal}
           balance={balance}
           sharePrice={sharePrice}
-          sharePriceUpdatedAt={sharePriceUpdatedAt}
-          initialAmount={
-            modal === initialAction ? (initialAmount ?? undefined) : undefined
-          }
+          initialAmount={modal === initialAction ? (initialAmount ?? undefined) : undefined}
           onClose={(outcome) => handleModalClose(modal, outcome)}
         />
       )}

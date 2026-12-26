@@ -23,7 +23,7 @@ use soroban_sdk::{
 };
 
 soroban_sdk::contractimport!(
-    file = "target/wasm32-unknown-unknown/release/aura_vault.wasm"
+    file = "target/wasm32v1-none/release/aura_vault.wasm"
 );
 
 // ── Helpers ──────────────────────────────────────────────────────────────────

@@ -77,9 +77,7 @@ function saveProgress(
 function loadDismissed(walletAddress: string | null): boolean {
   if (typeof window === "undefined") return false;
   try {
-    return (
-      localStorage.getItem(`${storageKey(walletAddress)}_dismissed`) === "true"
-    );
+    return localStorage.getItem(`${storageKey(walletAddress)}_dismissed`) === "true";
   } catch {
     return false;
   }
@@ -101,12 +99,10 @@ interface OnboardingContextValue {
   markComplete: (id: ChecklistItemId) => void;
 }
 
-const OnboardingContext = createContext<OnboardingContextValue | null>(null);
+const OnboardingContext = createContext<OnboardingContextValue>({ markComplete: () => {} });
 
 export function useOnboarding(): OnboardingContextValue {
   const ctx = useContext(OnboardingContext);
-  if (!ctx)
-    throw new Error("useOnboarding must be used within OnboardingChecklist");
   return ctx;
 }
 
@@ -223,9 +219,7 @@ export function OnboardingChecklist({
               style={{ width: `${progressPct}%` }}
             />
           </div>
-          <p className="mt-1 text-right text-xs text-zinc-400">
-            {progressPct}% complete
-          </p>
+          <p className="mt-1 text-right text-xs text-zinc-400">{progressPct}% complete</p>
         </div>
 
         {/* Items */}

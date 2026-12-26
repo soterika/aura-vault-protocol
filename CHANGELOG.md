@@ -184,24 +184,29 @@ Reviewers must verify the changelog entry as part of the PR review.
 - **Dependency audit coverage** — added mobile and Soroban lockfiles so CI can scan those dependency trees.
 - **Changelog pull request check** — requires a `[Unreleased]` entry when backend or frontend code changes.
 - **Vault contract governance and operations** — multi-signature proposals, pause and circuit-breaker controls, storage/version inspection, migration guidance, and harvest economics documentation.
+- Governance proposals show signature requirements, deadlines with time zones and reasons actions are unavailable (#1693).
 - **Backend API and operations** — vault statistics and history, authenticated transaction submission, admin audit and upgrade endpoints, webhook delivery, rate limits, and service health monitoring.
 - Updated frontend dependencies to address high-severity npm advisories and moved Solidity tooling to Hardhat 3.
 - **Frontend vault workflows** — dashboard and portfolio views, accessible transaction and wallet flows, responsive navigation, localization, and history exports.
+- Share price charts include a dated range summary and an expandable price table that identifies missing samples (#1688).
 - **Deployment and reliability automation** — Kubernetes deployment guidance, testnet deployment, migration safety checks, network isolation, disaster-recovery replication, and chaos workflows.
 - **Kubernetes deployment guide** (`docs/KUBERNETES.md`) — full K8s manifests reference for namespaces, RBAC, network policies, HPA, PostgreSQL, Redis, monitoring stack, Sealed Secrets, and Ingress. Closes #397.
+- Restored the share conversion tooltip and stale price indicator (#1635).
 - **Monitoring & Alerting Runbook** (`docs/OPERATIONS_RUNBOOK.md`) — one runbook entry per Prometheus alert, incident commander checklist, escalation matrix, Loki log queries, and PIR template. Closes #398.
 - **FAQ document** (`docs/faq.md`) — 45 Q&A pairs covering getting started, deposits, withdrawals, yield & harvests, shares & pricing, fees, security, and technical topics. Closes #396.
 - **Versioning policy** (this section) — MAJOR/MINOR/PATCH criteria for contract, API, and frontend; PR merge requirements; git tagging convention. Closes #399.
 
 ### Changed
+- Deposit and withdrawal progress keeps the submitted reference visible and supports read-only status checks during delays (#1690).
 - **Docker builds** use the application lockfiles and valid tags for pull-request images.
 - **Backend dependency audit** — upgraded the Stellar SDK and compression and declared the queue dashboard, OpenAPI validation, and metrics dependencies.
 - **Stellar deployment instructions** — require Stellar CLI v21.3.0+, use the `stellar` command and `--source` identity syntax, and reject older CLI versions in deployment scripts.
 
 ### Fixed
-- Repaired malformed dashboard and transaction components that stopped the frontend image build (#1648).
+- Mobile navigation now reserves space for device insets and wrapped labels so the final action stays reachable (#1689).
 
 ### Security
+- Patched cross-spawn and ws dependencies and retained audit summaries on scanner failure (#1558).
 - Updated the backend Stellar SDK and compression dependencies to address nightly audit findings.
 
 ---

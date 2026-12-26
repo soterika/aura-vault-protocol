@@ -30,8 +30,17 @@ const cache = new Map<
 
 const CACHE_TTL_MS = 30_000;
 
+export type PortfolioLoader = (
+  userId: string,
+  page: number,
+  pageSize: number
+) => Promise<PortfolioResponse>;
+
+const inFlight = new Map<string, Promise<PortfolioResponse>>();
+
 export function clearPortfolioCache(): void {
   cache.clear();
+  inFlight.clear();
 }
 
 const portfolioLimiter = rateLimit({
@@ -85,10 +94,22 @@ function buildPortfolio(
   };
 }
 
+const defaultPortfolioLoader: PortfolioLoader = async (
+  userId,
+  page,
+  pageSize
+) => buildPortfolio(userId, page, pageSize);
+
+let portfolioLoader: PortfolioLoader = defaultPortfolioLoader;
+
+export function setPortfolioLoader(loader?: PortfolioLoader): void {
+  portfolioLoader = loader ?? defaultPortfolioLoader;
+}
+
 router.get(
   "/",
   portfolioLimiter,
-  (req: express.Request, res: express.Response) => {
+  async (req: express.Request, res: express.Response) => {
     const user = (req as any).user;
 
     if (!user?.sub) {
@@ -123,17 +144,24 @@ router.get(
       return;
     }
 
-    try {
-      const data = buildPortfolio(
-        userId,
-        page,
-        pageSize
-      );
+    let pending = inFlight.get(cacheKey);
+    if (!pending) {
+      pending = portfolioLoader(userId, page, pageSize)
+        .then((data) => {
+          cache.set(cacheKey, {
+            data,
+            expiresAt: Date.now() + CACHE_TTL_MS,
+          });
+          return data;
+        })
+        .finally(() => {
+          inFlight.delete(cacheKey);
+        });
+      inFlight.set(cacheKey, pending);
+    }
 
-      cache.set(cacheKey, {
-        data,
-        expiresAt: Date.now() + CACHE_TTL_MS,
-      });
+    try {
+      const data = await pending;
 
       res.setHeader("X-Cache", "MISS");
       res.json(data);

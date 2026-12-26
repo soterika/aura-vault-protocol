@@ -11,7 +11,7 @@
 #
 # Required environment variables:
 #   BACKUP_BUCKET         — S3 bucket containing backups
-#   BACKUP_ENCRYPTION_KEY — AES-256 passphrase used during backup
+#   BACKUP_ENCRYPTION_KEY — AES-256 passphrase used during backup (min 32 chars)
 #   PGHOST                — Test PostgreSQL host   (default: localhost)
 #   PGPORT                — Test PostgreSQL port   (default: 5432)
 #   PGUSER                — Test PostgreSQL user   (default: aura)
@@ -21,7 +21,14 @@
 #   AWS_REGION            — AWS region            (default: us-east-1)
 #   BACKUP_PREFIX         — S3 key prefix         (default: postgres-backups)
 #   TEST_DATABASE         — Name of temp database (default: restore_test_TIMESTAMP)
+#   PGDATABASE            — Database used for checks in --dry-run mode
+#                          (default: aura_vault)
 #   PUSHGATEWAY_URL       — Prometheus Pushgateway (optional)
+#
+# Dry-run mode requires no AWS access and no writable database connection for
+# the restore itself: it round-trips a placeholder payload through the same
+# gzip + AES-256-CBC pipeline used in production. When psql is available, the
+# integrity checks still run against PGDATABASE so schema drift is caught.
 #
 # Exit codes:
 #   0 — restore test passed
@@ -41,12 +48,47 @@ START_TIME="$(date +%s)"
 DRY_RUN=false
 EXPLICIT_BACKUP_KEY=""
 
-for arg in "$@"; do
-  case "$arg" in
-    --dry-run) DRY_RUN=true ;;
-    --backup-key) shift; EXPLICIT_BACKUP_KEY="$1" ;;
-    *) ;;
+# ── Argument parsing ──────────────────────────────────────────────────────────
+# NOTE: this must be a while/shift loop. The previous `for arg in "$@"` form
+# called `shift` inside the loop, which does not advance a pre-expanded word
+# list — with `--dry-run --backup-key <key>` the key was never read and the
+# flag itself was captured as the key value.
+usage() {
+  cat <<EOF
+Usage: ${SCRIPT_NAME} [--dry-run] [--backup-key <s3-key>]
+
+  --dry-run            Validate config, encryption round-trip and schema checks
+                       without touching S3 or creating a test database.
+  --backup-key <key>   Test a specific S3 key instead of the latest backup.
+                       Also accepted: --backup-key=<key>
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dry-run)
+      DRY_RUN=true
+      ;;
+    --backup-key)
+      if [[ $# -lt 2 || "$2" == --* ]]; then
+        echo "[ERROR] --backup-key requires a value" >&2
+        exit 1
+      fi
+      EXPLICIT_BACKUP_KEY="$2"
+      shift
+      ;;
+    --backup-key=*)
+      EXPLICIT_BACKUP_KEY="${1#--backup-key=}"
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "[WARN] Unknown argument: $1" >&2
+      ;;
   esac
+  shift
 done
 
 # ── Logging ───────────────────────────────────────────────────────────────────
@@ -59,6 +101,7 @@ log_success() { echo "[PASS]  $(date -u +%Y-%m-%dT%H:%M:%SZ) $*"; }
 PGHOST="${PGHOST:-localhost}"
 PGPORT="${PGPORT:-5432}"
 PGUSER="${PGUSER:-aura}"
+PGDATABASE="${PGDATABASE:-aura_vault}"
 AWS_REGION="${AWS_REGION:-us-east-1}"
 BACKUP_PREFIX="${BACKUP_PREFIX:-postgres-backups}"
 TEST_DATABASE="${TEST_DATABASE:-restore_test_${TIMESTAMP}}"
@@ -66,16 +109,61 @@ TEST_DATABASE="${TEST_DATABASE:-restore_test_${TIMESTAMP}}"
 # ── Validation ────────────────────────────────────────────────────────────────
 validate_config() {
   local errors=0
-  [[ -z "${PGPASSWORD:-}"            ]] && log_error "PGPASSWORD is not set"            && errors=$((errors+1))
-  [[ -z "${BACKUP_BUCKET:-}"         ]] && log_error "BACKUP_BUCKET is not set"         && errors=$((errors+1))
-  [[ -z "${BACKUP_ENCRYPTION_KEY:-}" ]] && log_error "BACKUP_ENCRYPTION_KEY is not set" && errors=$((errors+1))
-  [[ $errors -gt 0 ]] && exit 1
+
+  if [[ -z "${PGPASSWORD:-}" ]]; then
+    log_error "PGPASSWORD is not set"
+    errors=$((errors + 1))
+  fi
+
+  if [[ -z "${BACKUP_BUCKET:-}" ]]; then
+    log_error "BACKUP_BUCKET is not set"
+    errors=$((errors + 1))
+  fi
+
+  if [[ -z "${BACKUP_ENCRYPTION_KEY:-}" ]]; then
+    log_error "BACKUP_ENCRYPTION_KEY is not set"
+    errors=$((errors + 1))
+  elif [[ ${#BACKUP_ENCRYPTION_KEY} -lt 32 ]]; then
+    # Mirror scripts/backup-postgres.sh, which refuses keys shorter than 32
+    # characters — otherwise encryption succeeds and decryption later fails.
+    log_error "BACKUP_ENCRYPTION_KEY must be at least 32 characters"
+    errors=$((errors + 1))
+  fi
+
+  if [[ $errors -gt 0 ]]; then
+    log_error "Configuration validation failed with ${errors} error(s)"
+    exit 1
+  fi
 }
 
 check_dependencies() {
-  for cmd in aws openssl psql createdb dropdb; do
-    command -v "$cmd" &>/dev/null || { log_error "Missing required command: $cmd"; exit 1; }
+  local required=(openssl)
+
+  # S3 access and a writable database are only needed for a real restore.
+  # Dry-run still needs gzip for the placeholder pipeline round-trip.
+  if [[ "$DRY_RUN" != "true" ]]; then
+    required+=(aws psql createdb dropdb gunzip)
+  elif command -v psql &>/dev/null; then
+    required+=(psql)
+  fi
+
+  if [[ -n "${PUSHGATEWAY_URL:-}" ]]; then
+    required+=(curl)
+  fi
+
+  local missing=0
+  local cmd
+  for cmd in "${required[@]}"; do
+    if ! command -v "$cmd" &>/dev/null; then
+      log_error "Missing required command: $cmd"
+      missing=$((missing + 1))
+    fi
   done
+
+  if [[ $missing -gt 0 ]]; then
+    log_error "$missing required command(s) are missing"
+    exit 1
+  fi
 }
 
 # ── Prometheus metrics helper ─────────────────────────────────────────────────
@@ -98,12 +186,16 @@ cleanup() {
   local exit_code=$?
 
   # Remove temporary files
-  for f in "${TEMP_FILES[@]:-}"; do
-    [[ -f "$f" ]] && rm -f "$f" && log_info "Removed temp file: $f"
+  local f
+  for f in ${TEMP_FILES[@]+"${TEMP_FILES[@]}"}; do
+    if [[ -f "$f" ]]; then
+      rm -f "$f"
+      log_info "Removed temp file: $f"
+    fi
   done
 
   # Drop the test database if we created it
-  if [[ "$DB_CREATED" == "true" ]] && [[ "$DRY_RUN" != "true" ]]; then
+  if [[ "$DB_CREATED" == "true" ]]; then
     log_info "Dropping test database: ${TEST_DATABASE}"
     PGPASSWORD="${PGPASSWORD}" dropdb \
       -h "${PGHOST}" -p "${PGPORT}" -U "${PGUSER}" \
@@ -127,6 +219,7 @@ main() {
   log_info "=== PostgreSQL Restore Test Started ==="
   log_info "Test database: ${TEST_DATABASE}"
   log_info "S3 source:     s3://${BACKUP_BUCKET}/${BACKUP_PREFIX}/"
+  log_info "Dry run:       ${DRY_RUN}"
   [[ "$DRY_RUN" == "true" ]] && log_info "DRY RUN mode — no production resources touched"
 
   validate_config
@@ -143,23 +236,21 @@ main() {
   if [[ -n "$EXPLICIT_BACKUP_KEY" ]]; then
     backup_key="$EXPLICIT_BACKUP_KEY"
     log_info "Using explicit backup key: ${backup_key}"
+  elif [[ "$DRY_RUN" == "true" ]]; then
+    backup_key="${BACKUP_PREFIX}/aura_vault_dry_run.sql.gz.enc"
+    log_info "[DRY RUN] Using placeholder key: ${backup_key}"
   else
-    if [[ "$DRY_RUN" == "true" ]]; then
-      backup_key="${BACKUP_PREFIX}/aura_vault_dry_run.sql.gz.enc"
-      log_info "[DRY RUN] Using placeholder key: ${backup_key}"
-    else
-      backup_key="$(aws s3 ls "s3://${BACKUP_BUCKET}/${BACKUP_PREFIX}/" \
-                      --region "${AWS_REGION}" \
-                    | sort -k1,2 \
-                    | tail -n1 \
-                    | awk '{print $4}')"
-      if [[ -z "$backup_key" ]]; then
-        log_error "No backups found in s3://${BACKUP_BUCKET}/${BACKUP_PREFIX}/"
-        exit 2
-      fi
-      backup_key="${BACKUP_PREFIX}/${backup_key}"
-      log_info "Latest backup: ${backup_key}"
+    backup_key="$(aws s3 ls "s3://${BACKUP_BUCKET}/${BACKUP_PREFIX}/" \
+                    --region "${AWS_REGION}" \
+                  | sort -k1,2 \
+                  | tail -n1 \
+                  | awk '{print $4}')"
+    if [[ -z "$backup_key" ]]; then
+      log_error "No backups found in s3://${BACKUP_BUCKET}/${BACKUP_PREFIX}/"
+      exit 2
     fi
+    backup_key="${BACKUP_PREFIX}/${backup_key}"
+    log_info "Latest backup: ${backup_key}"
   fi
 
   # ── Step 2: Download from S3 ───────────────────────────────────────────────
@@ -218,7 +309,6 @@ main() {
     log_info "Restore completed into ${TEST_DATABASE}"
   else
     log_info "[DRY RUN] Would create database ${TEST_DATABASE} and restore dump"
-    DB_CREATED=false
   fi
 
   # ── Step 5: Integrity checks ───────────────────────────────────────────────
@@ -226,24 +316,34 @@ main() {
   local checks_passed=0
   local checks_failed=0
 
+  # Database the checks run against: the freshly restored test database for a
+  # real run; PGDATABASE for dry-run (schema drift detection) when psql exists.
+  local check_db=""
+  if [[ "$DRY_RUN" != "true" ]]; then
+    check_db="${TEST_DATABASE}"
+  elif command -v psql &>/dev/null; then
+    check_db="${PGDATABASE}"
+  fi
+
   run_check() {
     local check_name="$1"
     local query="$2"
     local expected_min="${3:-1}"   # minimum expected row/count
 
-    if [[ "$DRY_RUN" == "true" ]]; then
-      log_success "CHECK [DRY RUN] ${check_name}"
-      checks_passed=$((checks_passed + 1))
+    if [[ -z "$check_db" ]]; then
+      log_info "CHECK [DRY RUN] skipped (no database reachable): ${check_name}"
       return 0
     fi
 
     local result
     result="$(PGPASSWORD="${PGPASSWORD}" psql \
       -h "${PGHOST}" -p "${PGPORT}" \
-      -U "${PGUSER}" -d "${TEST_DATABASE}" \
+      -U "${PGUSER}" -d "${check_db}" \
       -t -A -c "${query}" 2>/dev/null || echo "0")"
 
-    if [[ -z "$result" ]] || [[ "$result" == "0" && "$expected_min" -gt 0 ]]; then
+    # The previous string comparison ("$result" == "0") treated any non-"0"
+    # output — including empty results and error fallbacks — as a pass.
+    if [[ ! "$result" =~ ^[0-9]+$ ]] || (( result < expected_min )); then
       log_error "CHECK FAILED: ${check_name} (result: '${result}', expected >= ${expected_min})"
       checks_failed=$((checks_failed + 1))
     else
@@ -252,19 +352,28 @@ main() {
     fi
   }
 
-  # Core schema presence checks
+  # Core schema presence checks.
+  # The table names must match backend/migrations exactly — a previous version
+  # asserted `transaction_queue` and `apy_snapshots`, which exist nowhere in
+  # the schema, so every scheduled run failed with exit code 6.
   run_check "vault_positions table exists" \
-    "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'vault_positions';" 1
-  run_check "transaction_queue table exists" \
-    "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'transaction_queue';" 1
+    "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'vault_positions';" 1
+  run_check "transaction_jobs table exists" \
+    "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'transaction_jobs';" 1
+  run_check "vault_events table exists" \
+    "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'vault_events';" 1
   run_check "yield_calculations table exists" \
-    "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'yield_calculations';" 1
-  run_check "apy_snapshots table exists" \
-    "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'apy_snapshots';" 1
+    "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'yield_calculations';" 1
   run_check "contract_events table exists" \
-    "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'contract_events';" 1
+    "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'contract_events';" 1
   run_check "audit_logs table exists" \
-    "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'audit_logs';" 1
+    "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'audit_logs';" 1
+  run_check "vaults registry table exists" \
+    "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'vaults';" 1
+
+  # Column-level checks (APY tracking lives on vaults, not an apy_snapshots table)
+  run_check "vaults.apy column exists" \
+    "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'vaults' AND column_name = 'apy';" 1
 
   # Data sanity checks
   run_check "vault_positions is queryable" \

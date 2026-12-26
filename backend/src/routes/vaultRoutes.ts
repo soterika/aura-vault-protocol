@@ -29,11 +29,12 @@ import {
 export { VAULT_STATS_CACHE_NS };
 import { runCacheWarmup, getWarmupStatus } from "../services/cacheWarmup.js";
 import { getDbMetrics, getSlowQueryLog, dbMetricsPrometheusText } from "../services/dbMonitor.js";
-import { successResponse, errorResponse } from "../dto/index.js";
+import { successResponse, errorResponse, paginatedResponse } from "../dto/index.js";
 import { resolveVault } from "../services/vaultRegistryService.js";
 import { ipRateLimiter } from "../middleware/rateLimitMiddleware.js";
 import { logger } from "../logger.js";
-import { depositSimulateSchema } from "../types/schemas.js";
+import { depositSimulateSchema, stellarAddressSchema } from "../types/schemas.js";
+import { z } from "zod";
 import { getReadPool } from "../db.js";
 import { authenticate } from "../middleware/authMiddleware.js";
 
@@ -108,8 +109,189 @@ vaultRouter.get("/analytics/history", async (req: Request, res: Response): Promi
   }
 });
 
+/** Paginated transaction history from contract_events for /history page. */
+vaultRouter.get("/history", async (req: Request, res: Response): Promise<void> => {
+  const address = typeof req.query.address === "string" ? req.query.address.trim() : "";
+  const page = Math.max(1, Number.parseInt(String(req.query.page ?? "1"), 10) || 1);
+  const pageSize = Math.min(100, Math.max(1, Number.parseInt(String(req.query.pageSize ?? "25"), 10) || 25));
+  const startDate = typeof req.query.startDate === "string" ? req.query.startDate.trim() : "";
+  const endDate = typeof req.query.endDate === "string" ? req.query.endDate.trim() : "";
+  const sortByRaw = typeof req.query.sortBy === "string" ? req.query.sortBy : "timestamp";
+  const sortOrderRaw = typeof req.query.sortOrder === "string" ? req.query.sortOrder.toLowerCase() : "desc";
+
+  const sortColumns: Record<string, string> = {
+    timestamp: "timestamp",
+    date: "timestamp",
+    amount: "amount::numeric",
+    type: "event_type",
+    event_type: "event_type",
+  };
+  const orderCol = sortColumns[sortByRaw] ?? "timestamp";
+  const orderDir = sortOrderRaw === "asc" ? "ASC" : "DESC";
+
+  const conditions: string[] = [];
+  const params: unknown[] = [];
+
+  if (address) {
+    params.push(address);
+    conditions.push(`address = $${params.length}`);
+  }
+  if (startDate) {
+    params.push(startDate);
+    conditions.push(`timestamp >= $${params.length}::timestamptz`);
+  }
+  if (endDate) {
+    params.push(endDate);
+    conditions.push(`timestamp <= $${params.length}::timestamptz`);
+  }
+
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+  const offset = (page - 1) * pageSize;
+
+  try {
+    const pool = getReadPool();
+    const [countResult, rowsResult] = await Promise.all([
+      pool.query<{ total: number }>(
+        `SELECT COUNT(*)::int AS total FROM contract_events ${whereClause}`,
+        params,
+      ),
+      pool.query<{
+        id: number;
+        event_type: string;
+        address: string;
+        amount: string;
+        shares: string | null;
+        tx_hash: string;
+        timestamp: string;
+      }>(
+        `SELECT id, event_type, address, amount, shares, tx_hash, timestamp
+         FROM contract_events
+         ${whereClause}
+         ORDER BY ${orderCol} ${orderDir}
+         LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        [...params, pageSize, offset],
+      ),
+    ]);
+
+    const total = countResult.rows[0]?.total ?? 0;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+
+    res.json(
+      successResponse({
+        items: rowsResult.rows,
+        pagination: { page, pageSize, total, totalPages },
+      }),
+    );
+  } catch (error) {
+    logger.error({ error }, "[vault/history] failed to load transaction history");
+    res.status(503).json(errorResponse("HISTORY_UNAVAILABLE", "Transaction history is temporarily unavailable"));
+  }
+});
+
 /** Dedicated per-IP rate limiter for the public volume endpoint (30 req/min). */
 const volumeRateLimiter = ipRateLimiter({ capacity: 30, refillRate: 0.5 }, "rl:volume:ip");
+
+/** Dedicated per-IP rate limiter for the vault history endpoint (60 req/min). */
+const historyRateLimiter = ipRateLimiter({ capacity: 60, refillRate: 1 }, "rl:vault:history:ip");
+
+const vaultHistoryQuerySchema = z.object({
+  address: stellarAddressSchema,
+  type: z.enum(["deposit", "withdraw", "harvest"]).optional(),
+  from: z.string().refine((v) => !Number.isNaN(Date.parse(v)), "Invalid 'from' date").optional(),
+  to: z.string().refine((v) => !Number.isNaN(Date.parse(v)), "Invalid 'to' date").optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+});
+
+/**
+ * GET /api/v1/vault/history
+ *
+ * Paginated, filterable on-chain event history for a specific wallet address
+ * from the `contract_events` table. Rate-limited to 60 req/min per IP.
+ */
+vaultRouter.get(
+  "/history",
+  historyRateLimiter,
+  async (req: Request, res: Response): Promise<void> => {
+    const parsed = vaultHistoryQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json(
+        errorResponse(
+          "VALIDATION_ERROR",
+          parsed.error.issues[0]?.message ?? "Invalid query parameters",
+          parsed.error.issues,
+        ),
+      );
+      return;
+    }
+
+    const { address, type, from, to, page, pageSize } = parsed.data;
+    const offset = (page - 1) * pageSize;
+
+    try {
+      const pool = getReadPool();
+      const filterParams = [address, type ?? null, from ?? null, to ?? null];
+
+      const [countResult, rowsResult] = await Promise.all([
+        pool.query<{ total: string }>(
+          `SELECT COUNT(*)::text AS total
+           FROM contract_events
+           WHERE address = $1
+             AND ($2::text IS NULL OR event_type = $2)
+             AND ($3::timestamptz IS NULL OR created_at >= $3::timestamptz)
+             AND ($4::timestamptz IS NULL OR created_at <= $4::timestamptz)`,
+          filterParams,
+        ),
+        pool.query<{
+          id: string | number;
+          event_type: string;
+          amount: string | null;
+          shares: string | null;
+          value: Record<string, unknown> | null;
+          transaction_hash: string;
+          ledger_sequence: string | number;
+          created_at: Date | string;
+        }>(
+          `SELECT id,
+                  event_type,
+                  value->>'amount' AS amount,
+                  value->>'shares' AS shares,
+                  value,
+                  transaction_hash,
+                  ledger_sequence,
+                  created_at
+           FROM contract_events
+           WHERE address = $1
+             AND ($2::text IS NULL OR event_type = $2)
+             AND ($3::timestamptz IS NULL OR created_at >= $3::timestamptz)
+             AND ($4::timestamptz IS NULL OR created_at <= $4::timestamptz)
+           ORDER BY created_at DESC
+           LIMIT $5 OFFSET $6`,
+          [...filterParams, pageSize, offset],
+        ),
+      ]);
+
+      const total = Number(countResult.rows[0]?.total ?? 0);
+      const items = rowsResult.rows.map((row) => ({
+        id: String(row.id),
+        type: row.event_type,
+        amount: String(row.amount ?? row.value?.amount ?? "0"),
+        shares: String(row.shares ?? row.value?.shares ?? "0"),
+        txHash: row.transaction_hash,
+        ledger: Number(row.ledger_sequence),
+        timestamp:
+          row.created_at instanceof Date
+            ? row.created_at.toISOString()
+            : String(row.created_at),
+      }));
+
+      res.json(paginatedResponse(items, page, pageSize, total));
+    } catch (err) {
+      logger.error({ err }, "[vault/history] Failed to query contract_events");
+      res.status(500).json(errorResponse("INTERNAL_ERROR", "Failed to retrieve vault history"));
+    }
+  },
+);
 
 /** Stellar account address: 56 chars, starting with G. */
 const STELLAR_ADDRESS_RE = /^G[A-Z2-7]{55}$/;

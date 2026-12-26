@@ -19,7 +19,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-          targets: wasm32-unknown-unknown
+          targets: wasm32v1-none
 
       - name: Cache cargo registry
         uses: actions/cache@v4
@@ -46,7 +46,7 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-unknown-unknown
+          targets: wasm32v1-none
 
       - name: Cache cargo registry
         uses: actions/cache@v4
@@ -83,7 +83,7 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-unknown-unknown
+          targets: wasm32v1-none
 
       - name: Cache cargo registry
         uses: actions/cache@v4
@@ -96,11 +96,11 @@ jobs:
           restore-keys: ${{ runner.os }}-cargo-
 
       - name: Build Wasm
-        run: cargo build --manifest-path aura-vault/Cargo.toml --target wasm32-unknown-unknown --release
+        run: cargo build --manifest-path aura-vault/Cargo.toml --target wasm32v1-none --release
 
       - name: Check Wasm size
         run: |
-          WASM=aura-vault/target/wasm32-unknown-unknown/release/aura_vault.wasm
+          WASM=aura-vault/target/wasm32v1-none/release/aura_vault.wasm
           SIZE=$(wc -c < "$WASM")
           echo "Wasm size: ${SIZE} bytes"
           # Soroban max contract size is 65536 bytes (64 KiB)
@@ -113,7 +113,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: aura-vault-wasm-pr-${{ github.event.number }}
-          path: aura-vault/target/wasm32-unknown-unknown/release/aura_vault.wasm
+          path: aura-vault/target/wasm32v1-none/release/aura_vault.wasm
           retention-days: 7
 
   deposit-flow-e2e:

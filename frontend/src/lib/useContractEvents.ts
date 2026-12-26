@@ -163,6 +163,8 @@ export function useContractEvents({
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectAttemptRef = useRef(0);
+  const isActiveRef = useRef(true);
 
   // ── Polling fallback ────────────────────────────────────────────────────────
 
@@ -201,9 +203,18 @@ export function useContractEvents({
     }
   }, []);
 
+  const clearReconnectTimer = useCallback(() => {
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+  }, []);
+
   // ── SSE connection ──────────────────────────────────────────────────────────
 
   const connect = useCallback(() => {
+    if (!isActiveRef.current) return;
+
     if (esRef.current) {
       esRef.current.close();
     }
@@ -214,18 +225,33 @@ export function useContractEvents({
     const es = new EventSource(streamUrl);
     esRef.current = es;
 
+    const scheduleReconnect = () => {
+      if (!isActiveRef.current || reconnectTimerRef.current) return;
+      const delay = Math.min(1_000 * 2 ** reconnectAttemptRef.current, 30_000);
+      reconnectAttemptRef.current += 1;
+      reconnectTimerRef.current = setTimeout(() => {
+        reconnectTimerRef.current = null;
+        if (isActiveRef.current) {
+          connect();
+        }
+      }, delay);
+    };
+
     es.onopen = () => {
+      if (!isActiveRef.current) return;
+      reconnectAttemptRef.current = 0;
+      clearReconnectTimer();
       dispatch({ type: "SET_CONNECTION", state: "connected" });
       stopPolling();
     };
 
     es.onerror = () => {
+      if (!isActiveRef.current) return;
       dispatch({ type: "SET_CONNECTION", state: "reconnecting" });
       es.close();
       esRef.current = null;
-      // EventSource reconnects automatically, but we also start polling
-      // so the UI doesn't go stale while reconnecting.
       startPolling();
+      scheduleReconnect();
     };
 
     // Vault-specific named events
@@ -255,35 +281,49 @@ export function useContractEvents({
       dispatch({ type: "UNPAUSE_EVENT" });
     });
 
-    // Server says Horizon stream is down → switch to polling
+    // Server says Horizon stream is down → switch to polling and schedule SSE retry
     es.addEventListener("polling-fallback", () => {
+      if (!isActiveRef.current) return;
       es.close();
       esRef.current = null;
       startPolling();
+      scheduleReconnect();
     });
 
     // Server keepalive comment — no action needed
     // (EventSource handles re-subscription automatically)
-  }, [apiBaseUrl, startPolling, stopPolling]);
+  }, [apiBaseUrl, clearReconnectTimer, startPolling, stopPolling]);
 
   // ── Lifecycle ───────────────────────────────────────────────────────────────
 
   useEffect(() => {
+    isActiveRef.current = true;
+    reconnectAttemptRef.current = 0;
+
     // SSE requires a browser environment
     if (typeof EventSource === "undefined") {
       startPolling();
-      return;
+      return () => {
+        isActiveRef.current = false;
+        stopPolling();
+        clearReconnectTimer();
+      };
     }
 
     connect();
 
     return () => {
+      isActiveRef.current = false;
       esRef.current?.close();
+      esRef.current = null;
       stopPolling();
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+      clearReconnectTimer();
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
     };
-  }, [connect, startPolling, stopPolling]);
+  }, [clearReconnectTimer, connect, startPolling, stopPolling]);
 
   // ── Auto-dismiss toasts ─────────────────────────────────────────────────────
 

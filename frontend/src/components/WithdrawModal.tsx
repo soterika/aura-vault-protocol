@@ -25,6 +25,7 @@ import {
   FormField,
 } from "./AccessibleFormComponents";
 import { UsdAmountConverter } from "./UsdAmountConverter";
+import { useTransactionConfirmation } from "./useTransactionConfirmation";
 import TransactionProgress from "./TransactionProgress";
 import RedemptionPreview from "./RedemptionPreview";
 import StellarBaseFee from "./StellarBaseFee";
@@ -33,7 +34,7 @@ import ShareMathConfirmationModal, { shouldSkipShareMathConfirmation } from "./S
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 type WithdrawStep = 1 | 2 | 3;
-type TxStatus = "idle" | "pending" | "success" | "error";
+
 type SlippagePreset = "0.1" | "0.5" | "1" | "custom";
 
 export interface WithdrawModalProps {
@@ -92,20 +93,6 @@ function tokensAtPrice(shares: string, price: number): string {
   const amount = Number(shares);
   if (!Number.isFinite(amount) || amount <= 0) return "0";
   return (Math.floor(amount * price * 10_000) / 10_000).toFixed(4);
-}
-
-function Spinner() {
-  return (
-    <svg
-      className="animate-spin h-5 w-5 text-current"
-      viewBox="0 0 24 24"
-      fill="none"
-      aria-hidden="true"
-    >
-      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" />
-    </svg>
-  );
 }
 
 // ─── StepIndicator ────────────────────────────────────────────────────────────
@@ -219,19 +206,18 @@ function VaultWithdrawal({
   const [sharesError, setSharesError] = useState("");
   const [gasEstimate, setGasEstimate] = useState<GasEstimate | null>(null);
   const reviewRequest = useRef(0);
-  const [txStatus, setTxStatus] = useState<TxStatus>("idle");
-  const [txHash, setTxHash] = useState("");
-  const [progressStep, setProgressStep] = useState(2);
+  const transaction = useTransactionConfirmation(() => onSuccess?.());
+  const { phase: txStatus, reset } = transaction;
   const [closeWarning, setCloseWarning] = useState(false);
 
   const requestClose = useCallback(() => {
-    if (txStatus === "pending") {
+    if (txStatus === "sending" || txStatus === "submitted") {
       setCloseWarning(true);
       return;
     }
     onClose();
   }, [onClose, txStatus]);
-  const [txError, setTxError] = useState("");
+
   const [slippagePreset, setSlippagePreset] = useState<SlippagePreset>("0.5");
   const [customSlippage, setCustomSlippage] = useState("0.5");
   const [reviewEstimate, setReviewEstimate] = useState("");
@@ -249,13 +235,12 @@ function VaultWithdrawal({
         setShares("");
         setSharesError("");
         setGasEstimate(null);
-        setTxStatus("idle");
-        setTxHash("");
-        setTxError("");
+        reset();
+        setCloseWarning(false);
       }, 300);
       return () => clearTimeout(timer);
     }
-  }, [isOpen]);
+  }, [isOpen, reset]);
 
   useEffect(() => {
     try {
@@ -357,8 +342,10 @@ function VaultWithdrawal({
   }
 
   async function handleSubmit() {
+    const request = ++reviewRequest.current;
     try {
       const livePrice = await fetchLiveSharePrice(vaultStatsUrl);
+      if (request !== reviewRequest.current) return;
       const latestEstimate = Number(tokensAtPrice(shares, livePrice));
       const reviewed = Number(reviewEstimate || estimatedTokens);
       const changePct = reviewed > 0 ? Math.abs(latestEstimate - reviewed) / reviewed * 100 : 100;
@@ -369,44 +356,19 @@ function VaultWithdrawal({
         return;
       }
       setQuoteError("");
-      setTxStatus("pending");
-      setProgressStep(2);
-      setCloseWarning(false);
-      setTxError("");
-      setStep(3);
-      const res = await fetch("/api/vault/withdraw", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ shares }),
-      });
-      const data = await res.json() as { hash?: string; error?: string };
-      if (!res.ok) throw new Error(data.error ?? "Withdrawal failed");
-      setProgressStep(3);
-      setTxHash(data.hash ?? `tx-${Date.now()}`);
-      setProgressStep(4);
-      setTxStatus("success");
-      onSuccess?.();
-    } catch (err: unknown) {
-      const raw = err instanceof Error ? err.message : "Withdrawal failed";
-      if (step === 2 && txStatus === "idle") {
-        setQuoteError(raw);
-        return;
-      }
-      setTxError(resolveVaultError(raw));
-      setTxStatus("error");
-      setStep(3);
+    } catch (err) {
+      if (request !== reviewRequest.current) return;
+      setQuoteError(resolveVaultError(err instanceof Error ? err.message : "Quote unavailable"));
+      return;
     }
+    setStep(3);
+    await transaction.submit("/api/vault/withdraw", { shares });
   }
 
   const titleMap: Record<WithdrawStep, string> = {
     1: "Withdraw",
     2: "Fee Breakdown",
-    3:
-      txStatus === "success"
-        ? "Withdrawal Successful"
-        : txStatus === "error"
-        ? "Withdrawal Failed"
-        : "Processing…",
+    3: "Transaction status",
   };
 
   return (
@@ -424,10 +386,8 @@ function VaultWithdrawal({
       {/* Accessible live region — announces step transitions */}
       <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
         {step === 1 && "Step 1 of 3: Enter shares to withdraw."}
-        {step === 2 && "Step 2 of 3: Review your withdrawal details."}
-        {step === 3 && txStatus === "pending" && "Processing your withdrawal…"}
-        {step === 3 && txStatus === "success" && "Withdrawal successful!"}
-        {step === 3 && txStatus === "error" && `Withdrawal failed: ${txError}`}
+        {step === 2 && "Awaiting signature. Review the transaction before signing."}
+        {step === 3 && transaction.message}
       </div>
 
       <StepIndicator step={step} />
@@ -527,6 +487,7 @@ function VaultWithdrawal({
         </div>
       )}
 
+      {step === 2 && <p className="mb-2 text-sm font-medium">Awaiting signature</p>}
       {/* ── Step 2: Fee Breakdown (#885) ────────────────────────────────── */}
       {step === 2 && (
         <div className="flex flex-col gap-5">
@@ -589,27 +550,11 @@ function VaultWithdrawal({
       {step === 3 && (
         <div className="flex flex-col items-center gap-5 py-4 text-center" data-cy="withdraw-result">
           <div className="w-full text-left">
-            <TransactionProgress status={txStatus === "idle" ? "pending" : txStatus} currentStep={progressStep} onRetry={() => void handleSubmit()} />
-            {closeWarning && <p role="alert" className="text-sm text-amber-700 dark:text-amber-300">Your transaction is still processing. Keep this window open until it finishes.</p>}
+            <TransactionProgress progress={transaction} />
+            {closeWarning && (txStatus === "sending" || txStatus === "submitted") && (
+              <p role="alert">Please wait while we check your transaction.</p>
+            )}
           </div>
-          {txStatus === "pending" && (
-            <>
-              <div className="flex h-16 w-16 items-center justify-center rounded-full bg-orange-50 dark:bg-orange-950">
-                <Spinner />
-              </div>
-              <div>
-                <p className="font-semibold text-zinc-900 dark:text-zinc-50">Processing…</p>
-                <p className="text-sm text-zinc-500 mt-1">Broadcasting withdrawal to Stellar network</p>
-              </div>
-              <button
-                disabled
-                className="w-full rounded-lg bg-zinc-200 dark:bg-zinc-700 text-zinc-400 font-semibold py-2.5 cursor-not-allowed"
-              >
-                Waiting for confirmation…
-              </button>
-            </>
-          )}
-
           {txStatus === "success" && (
             <>
               <div
@@ -636,11 +581,6 @@ function VaultWithdrawal({
                 <p className="text-sm text-zinc-500 mt-1">
                   Your USDC has been sent to your wallet. Share balance has been updated.
                 </p>
-                {txHash && (
-                  <p className="text-xs text-zinc-400 mt-1 font-mono" data-cy="withdraw-tx-hash">
-                    Tx: {txHash.slice(0, 16)}…
-                  </p>
-                )}
               </div>
               <button
                 type="button"
@@ -652,50 +592,10 @@ function VaultWithdrawal({
             </>
           )}
 
-          {txStatus === "error" && (
-            <>
-              <div
-                aria-hidden="true"
-                className="flex h-16 w-16 items-center justify-center rounded-full bg-red-100 dark:bg-red-950"
-              >
-                <svg
-                  width="32"
-                  height="32"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  className="text-red-600 dark:text-red-400"
-                  aria-hidden="true"
-                >
-                  <line x1="18" y1="6" x2="6" y2="18" />
-                  <line x1="6" y1="6" x2="18" y2="18" />
-                </svg>
-              </div>
-              <div>
-                <p className="font-semibold text-zinc-900 dark:text-zinc-50">Withdrawal failed</p>
-                <p className="text-sm text-red-600 dark:text-red-400 mt-1">{txError}</p>
-              </div>
-              <div className="flex flex-col gap-2 w-full">
-                <button
-                  type="button"
-                  onClick={() => void handleSubmit()}
-                  data-cy="withdraw-retry-btn"
-                  className="w-full rounded-lg bg-orange-500 hover:bg-orange-600 text-white font-semibold py-2.5 transition-colors focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-offset-2"
-                >
-                  Retry
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { setTxStatus("idle"); setStep(1); }}
-                  className="w-full rounded-lg border border-zinc-300 dark:border-zinc-600 text-zinc-700 dark:text-zinc-300 font-semibold py-2.5 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-colors focus:outline-none focus:ring-2 focus:ring-orange-500"
-                >
-                  Start Over
-                </button>
-              </div>
-            </>
+          {["error", "rejected", "unknown", "delayed"].includes(txStatus) && (
+            <button type="button" onClick={onClose} className="rounded-lg border px-4 py-2">
+              Close
+            </button>
           )}
         </div>
       )}

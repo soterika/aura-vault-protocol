@@ -1,4 +1,6 @@
-import React from "react";
+import React, { Suspense, lazy } from "react";
+
+const ApySparkline = lazy(() => import("./ApySparkline"));
 
 export interface VaultStatsCardProps {
   /** Current Annual Percentage Yield, formatted (e.g., "12.45%") */
@@ -86,6 +88,9 @@ export function VaultStatsCard({
           <span className="mt-0.5 font-mono text-3xl font-bold tracking-tight text-emerald-700 dark:text-emerald-400">
             {apy}
           </span>
+          <Suspense fallback={<div className="mt-2 h-12 w-full animate-pulse rounded bg-zinc-100 dark:bg-zinc-800" />}>
+            <ApySparkline />
+          </Suspense>
         </div>
 
         {/* Secondary Metrics: Total Assets & Your Shares — 2 columns below on mobile */}

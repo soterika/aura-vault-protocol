@@ -1,0 +1,14 @@
+[package]
+name = "keeper_cutoff"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[[test]]
+name = "keeper_cutoff"
+path = "../keeper_cutoff.rs"
+
+[dev-dependencies]
+soroban-sdk = { version = "29", features = ["testutils"] }

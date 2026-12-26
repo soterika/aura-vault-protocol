@@ -25,8 +25,9 @@ import {
   type Tier,
 } from "./auth.js";
 import { pingRedis, disconnectRedis, getRedis } from "./redis.js";
-import { getReadPool } from "./db.js";
+import { getReadPool, getPoolStats } from "./db.js";
 import { webhookRouter } from "./webhook.js";
+import { startWebhookRetryWorker, stopWebhookRetryWorker } from "./services/webhookService.js";
 import { emailRouter } from "./routes/emailRoutes.js";
 import { notificationRouter } from "./routes/notificationRoutes.js";
 import { gasRouter } from "./routes/gasRoutes.js";
@@ -214,6 +215,7 @@ app.use("/metrics", metricsRouter);
 
 // ── A01 Broken Access Control: all protected routes use `authenticate` ────────
 app.use("/api/webhooks", authenticate, webhookRouter);
+app.use("/api/v1/webhooks", authenticate, webhookRouter);
 app.use("/api/email", emailRouter);
 app.use("/api/notifications/email", notificationRouter);
 app.use("/api/v1/user/portfolio", authenticate, portfolioRouter);
@@ -328,6 +330,9 @@ app.get(["/api/health/ready", "/api/ready", "/api/health"], async (_req, res) =>
       redis: { state: getRedisCircuitBreakerState(), stats: getRedisCircuitBreakerStats() },
     },
     degradation: getDegradationStatus(),
+    db: {
+      pool: getPoolStats(),
+    },
   };
   res.status(healthy ? 200 : 503).json(body);
 });
@@ -356,6 +361,7 @@ const server = app.listen(PORT, () => {
   void startHarvestRepeatableJob(); // issue #944: BullMQ repeatable harvest cron job
   void startAlertEvaluationJob();  // issue #946: alert threshold evaluation every 5 min
   startSharePriceAlertWorker();    // issue #908: hourly share price alert evaluation
+  startWebhookRetryWorker();       // issue #1721: recover persisted pending webhook retries
   startAnalyticsCacheWarmer();
   void warmCache();           // existing DeFi price warm-up
   void runCacheWarmup();      // issue #325: vault stats / share price / top depositors
@@ -382,11 +388,12 @@ const server = app.listen(PORT, () => {
 
 async function shutdown(signal: string): Promise<void> {
   logger.info({ signal }, `[shutdown] received ${signal}`);
-  stopWorker();
+  await stopWorker();
   stopEmailWorker();
   stopUserExportWorker();
   stopYieldWorker();
   stopSharePriceAlertWorker(); // issue #908
+  stopWebhookRetryWorker();    // issue #1721
   stopVaultSyncJob();         // issue #942
   await stopHarvestRepeatableJob(); // issue #944
   await stopAlertEvaluationJob();  // issue #946

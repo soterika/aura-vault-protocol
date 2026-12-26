@@ -107,9 +107,9 @@ end
 
 ### Testing Your Receiver
 
-Use the `/api/webhooks/test` endpoint to send a real signed POST to your receiver URL without waiting for an actual vault event. This is useful for verifying that your endpoint is reachable and that your signature verification code works correctly.
+Use the `POST /api/webhooks/verify` endpoint to check whether an HMAC signature is valid for a given body/secret pair. This is useful for verifying that your signature verification logic works correctly without registering an endpoint or waiting for a real event.
 
-**Endpoint:** `POST /api/webhooks/test`
+**Endpoint:** `POST /api/webhooks/verify`
 
 **Authentication:** Requires a valid Bearer token in the `Authorization` header.
 
@@ -117,45 +117,36 @@ Use the `/api/webhooks/test` endpoint to send a real signed POST to your receive
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `url` | string | Yes | The receiver URL to send the test delivery to |
-| `secret` | string | Yes | The HMAC secret to sign the payload with |
-| `payload` | object | No | Custom JSON payload. Defaults to `{ "test": true, "timestamp": "<ISO 8601>" }` |
+| `secret` | string | Yes | The HMAC secret to verify against |
+| `body` | string | Yes | The raw request body string |
+| `signature` | string | Yes | The full `sha256=<hex>` signature to validate |
 
 **Example request:**
 
 ```bash
-curl -X POST https://your-backend/api/webhooks/test \
+curl -X POST https://your-backend/api/webhooks/verify \
   -H "Authorization: Bearer <your-token>" \
   -H "Content-Type: application/json" \
   -d '{
-    "url": "https://your-receiver.example.com/webhook",
-    "secret": "your-webhook-secret"
+    "secret": "your-webhook-secret",
+    "body": "{\"id\":\"abc\",\"type\":\"deposit\",...}",
+    "signature": "sha256=abc123..."
   }'
 ```
 
 **Success response (`200 OK`):**
 
 ```json
-{
-  "delivered": true,
-  "statusCode": 200
-}
-```
-
-**Failure response (`200 OK` with `delivered: false`):**
-
-```json
-{
-  "delivered": false,
-  "error": "connect ECONNREFUSED 127.0.0.1:9999"
-}
+{ "success": true, "data": { "valid": true } }
 ```
 
 **Validation error (`400 Bad Request`):**
 
 ```json
-{ "error": "url is required" }
+{ "error": "MISSING_FIELDS", "message": "secret, body, and signature are required" }
 ```
+
+> **Note:** There is no `POST /api/webhooks/test` endpoint. To send a real signed delivery to your receiver, craft and POST a payload manually using curl as shown in the [webhooks guide](./webhooks.md#8-testing-your-receiver).
 
 ### Important: Use the Raw Body
 

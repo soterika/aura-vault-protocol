@@ -20,16 +20,20 @@
  *   ✅ Calls /api/vault/deposit on submit
  */
 
+import { useWalletStore } from "@/lib/walletStore";
+import { invalidatePortfolioCache } from "./PortfolioPanel";
+import PreSignBreakdown from "./PreSignBreakdown";
 import { useState, useEffect, useCallback } from "react";
-import { AccessibleModal, AmountInput, FormField, FormErrorMessage } from "./AccessibleFormComponents";
+import { AccessibleModal, AmountInput, FormField } from "./AccessibleFormComponents";
 import { UsdAmountConverter } from "./UsdAmountConverter";
+import { useTransactionConfirmation } from "./useTransactionConfirmation";
 import TransactionProgress from "./TransactionProgress";
 import ShareMathConfirmationModal, { shouldSkipShareMathConfirmation } from "./ShareMathConfirmationModal";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 type DepositStep = 1 | 2 | 3;
-type TxStatus = "idle" | "pending" | "success" | "error";
+
 const DEPOSIT_FEE_BUFFER = 0.001;
 
 export interface DepositModalProps {
@@ -43,12 +47,6 @@ export interface DepositModalProps {
   totalAssets?: string;
   /** Called on successful deposit — use to refresh portfolio data */
   onSuccess?: (newShareBalance: string) => void;
-}
-
-interface GasEstimate {
-  baseFee: string;
-  priorityFee: string;
-  totalGas: string;
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -67,20 +65,6 @@ function previewShares(amount: string, totalShares: string, totalAssets: string)
     return Math.floor(a).toString();
   }
   return Math.floor((a * ts) / ta).toString();
-}
-
-function Spinner() {
-  return (
-    <svg
-      className="animate-spin h-5 w-5 text-current"
-      viewBox="0 0 24 24"
-      fill="none"
-      aria-hidden="true"
-    >
-      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" />
-    </svg>
-  );
 }
 
 // ─── StepIndicator ────────────────────────────────────────────────────────────
@@ -148,17 +132,6 @@ function StepIndicator({ step }: { step: DepositStep }) {
   );
 }
 
-// ─── GasEstimateRow ───────────────────────────────────────────────────────────
-
-function GasEstimateRow({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex justify-between text-sm">
-      <span className="text-zinc-500 dark:text-zinc-400">{label}</span>
-      <span className="font-mono font-medium text-zinc-800 dark:text-zinc-200">{value} XLM</span>
-    </div>
-  );
-}
-
 // ─── DepositModal ─────────────────────────────────────────────────────────────
 
 export function DepositModal({
@@ -173,39 +146,24 @@ export function DepositModal({
   const [step, setStep] = useState<DepositStep>(1);
   const [amount, setAmount] = useState("");
   const [amountError, setAmountError] = useState("");
-  const [gasEstimate, setGasEstimate] = useState<GasEstimate | null>(null);
-  const [gasLoading, setGasLoading] = useState(false);
-  const [txStatus, setTxStatus] = useState<TxStatus>("idle");
-  const [txHash, setTxHash] = useState("");
-  const [txError, setTxError] = useState("");
   const [newShareBalance, setNewShareBalance] = useState("");
-  const [progressStep, setProgressStep] = useState(2);
+  const estimatedShares = previewShares(amount, totalShares, totalAssets);
+  const transaction = useTransactionConfirmation((receipt) => {
+    const balance = receipt.newShareBalance ?? estimatedShares;
+    setNewShareBalance(balance);
+    if (address) invalidatePortfolioCache(address);
+    onSuccess?.(balance);
+  });
+  const { phase: txStatus, reset } = transaction;
   const [closeWarning, setCloseWarning] = useState(false);
 
   const requestClose = useCallback(() => {
-    if (txStatus === "pending") {
+    if (txStatus === "sending" || txStatus === "submitted") {
       setCloseWarning(true);
       return;
     }
     onClose();
   }, [onClose, txStatus]);
-
-  // Preserve the success screen during the close animation, then clear the
-  // modal state so reopening always starts with a fresh amount.
-  useEffect(() => {
-    if (isOpen || txStatus !== "success") return;
-    const timer = setTimeout(() => {
-      setStep(1);
-      setAmount("");
-      setAmountError("");
-      setTxStatus("idle");
-      setTxHash("");
-      setTxError("");
-      setNewShareBalance("");
-      setGasEstimate(null);
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [isOpen, txStatus]);
 
   // Reset when closed
   useEffect(() => {
@@ -214,19 +172,14 @@ export function DepositModal({
         setStep(1);
         setAmount("");
         setAmountError("");
-        setGasEstimate(null);
-        setTxStatus("idle");
-        setTxHash("");
-        setTxError("");
-        setNewShareBalance("");
-        setProgressStep(2);
+        reset();
         setCloseWarning(false);
+        setNewShareBalance("");
+
       }, 300);
       return () => clearTimeout(timer);
     }
-  }, [isOpen]);
-
-  const estimatedShares = previewShares(amount, totalShares, totalAssets);
+  }, [isOpen, reset]);
 
   function validate(): boolean {
     const n = parseFloat(amount);
@@ -241,31 +194,6 @@ export function DepositModal({
     setAmountError("");
     return true;
   }
-
-  const fetchGasEstimate = useCallback(async (amt: string) => {
-    setGasLoading(true);
-    try {
-      const res = await fetch("/api/vault/estimate-gas", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type: "deposit", amount: amt }),
-      });
-      if (res.ok) {
-        const data = await res.json() as { baseFee?: string; priorityFee?: string; totalGas?: string };
-        setGasEstimate({
-          baseFee: data.baseFee ?? "0.0001",
-          priorityFee: data.priorityFee ?? "0.00005",
-          totalGas: data.totalGas ?? "0.00015",
-        });
-      } else {
-        setGasEstimate({ baseFee: "0.0001", priorityFee: "0.00005", totalGas: "0.00015" });
-      }
-    } catch {
-      setGasEstimate({ baseFee: "0.0001", priorityFee: "0.00005", totalGas: "0.00015" });
-    } finally {
-      setGasLoading(false);
-    }
-  }, []);
 
   const [showConfirmation, setShowConfirmation] = useState(false);
 
@@ -288,38 +216,14 @@ export function DepositModal({
   }
 
   async function handleSubmit() {
-    setTxStatus("pending");
-    setTxError("");
-    setProgressStep(2);
-    setCloseWarning(false);
     setStep(3);
-    try {
-      const res = await fetch("/api/vault/deposit", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ amount }),
-      });
-      const data = await res.json() as { hash?: string; error?: string; newShareBalance?: string };
-      if (!res.ok) throw new Error(data.error ?? "Deposit failed");
-      setProgressStep(3);
-      setTxHash(data.hash ?? `tx-${Date.now()}`);
-      const newBalance = data.newShareBalance ?? estimatedShares;
-      setNewShareBalance(newBalance);
-      setProgressStep(4);
-      setTxStatus("success");
-      // Invalidate portfolio SWR cache so the panel refreshes automatically (#886)
-      if (address) invalidatePortfolioCache(address);
-      onSuccess?.(newBalance);
-    } catch (err: unknown) {
-      setTxError(err instanceof Error ? err.message : "Deposit failed");
-      setTxStatus("error");
-    }
+    await transaction.submit("/api/vault/deposit", { amount });
   }
 
   const titleMap: Record<DepositStep, string> = {
     1: "Deposit",
     2: "Fee Breakdown",
-    3: txStatus === "success" ? "Deposit Successful" : txStatus === "error" ? "Deposit Failed" : "Processing…",
+    3: "Transaction status",
   };
 
   return (
@@ -337,10 +241,8 @@ export function DepositModal({
       {/* Accessible live region — announces step transitions */}
       <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
         {step === 1 && "Step 1 of 3: Enter deposit amount."}
-        {step === 2 && "Step 2 of 3: Review fee breakdown before signing."}
-        {step === 3 && txStatus === "pending" && "Processing your deposit…"}
-        {step === 3 && txStatus === "success" && "Deposit successful!"}
-        {step === 3 && txStatus === "error" && `Deposit failed: ${txError}`}
+        {step === 2 && "Awaiting signature. Review the transaction before signing."}
+        {step === 3 && transaction.message}
       </div>
 
       <StepIndicator step={step} />
@@ -438,6 +340,7 @@ export function DepositModal({
         </div>
       )}
 
+      {step === 2 && <p className="mb-2 text-sm font-medium">Awaiting signature</p>}
       {/* ── Step 2: Fee Breakdown (#885) ────────────────────────────────── */}
       {step === 2 && (
         <PreSignBreakdown
@@ -452,27 +355,11 @@ export function DepositModal({
       {step === 3 && (
         <div className="flex flex-col items-center gap-5 py-4 text-center" data-cy="deposit-result">
           <div className="w-full text-left">
-            <TransactionProgress status={txStatus === "idle" ? "pending" : txStatus} currentStep={progressStep} onRetry={() => void handleSubmit()} />
-            {closeWarning && <p role="alert" className="text-sm text-amber-700 dark:text-amber-300">Your transaction is still processing. Keep this window open until it finishes.</p>}
+            <TransactionProgress progress={transaction} />
+            {closeWarning && (txStatus === "sending" || txStatus === "submitted") && (
+              <p role="alert">Please wait while we check your transaction.</p>
+            )}
           </div>
-          {txStatus === "pending" && (
-            <>
-              <div className="flex h-16 w-16 items-center justify-center rounded-full bg-indigo-50 dark:bg-indigo-950">
-                <Spinner />
-              </div>
-              <div>
-                <p className="font-semibold text-zinc-900 dark:text-zinc-50">Processing…</p>
-                <p className="text-sm text-zinc-500 mt-1">Broadcasting to Stellar network</p>
-              </div>
-              <button
-                disabled
-                className="w-full rounded-lg bg-zinc-200 dark:bg-zinc-700 text-zinc-400 font-semibold py-2.5 cursor-not-allowed"
-              >
-                Waiting for confirmation…
-              </button>
-            </>
-          )}
-
           {txStatus === "success" && (
             <>
               <div
@@ -502,11 +389,6 @@ export function DepositModal({
                     {newShareBalance} aUSDC shares
                   </span>
                 </p>
-                {txHash && (
-                  <p className="text-xs text-zinc-400 mt-1 font-mono" data-cy="deposit-tx-hash">
-                    Tx: {txHash.slice(0, 16)}…
-                  </p>
-                )}
               </div>
               <button
                 type="button"
@@ -518,50 +400,10 @@ export function DepositModal({
             </>
           )}
 
-          {txStatus === "error" && (
-            <>
-              <div
-                aria-hidden="true"
-                className="flex h-16 w-16 items-center justify-center rounded-full bg-red-100 dark:bg-red-950"
-              >
-                <svg
-                  width="32"
-                  height="32"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  className="text-red-600 dark:text-red-400"
-                  aria-hidden="true"
-                >
-                  <line x1="18" y1="6" x2="6" y2="18" />
-                  <line x1="6" y1="6" x2="18" y2="18" />
-                </svg>
-              </div>
-              <div>
-                <p className="font-semibold text-zinc-900 dark:text-zinc-50">Deposit failed</p>
-                <p className="text-sm text-red-600 dark:text-red-400 mt-1">{txError}</p>
-              </div>
-              <div className="flex flex-col gap-2 w-full">
-                <button
-                  type="button"
-                  onClick={() => void handleSubmit()}
-                  data-cy="deposit-retry-btn"
-                  className="w-full rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2.5 transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-600 focus:ring-offset-2"
-                >
-                  Retry
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { setTxStatus("idle"); setStep(1); }}
-                  className="w-full rounded-lg border border-zinc-300 dark:border-zinc-600 text-zinc-700 dark:text-zinc-300 font-semibold py-2.5 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-600"
-                >
-                  Start Over
-                </button>
-              </div>
-            </>
+          {["error", "rejected", "unknown", "delayed"].includes(txStatus) && (
+            <button type="button" onClick={onClose} className="rounded-lg border px-4 py-2">
+              Close
+            </button>
           )}
         </div>
       )}

@@ -1,0 +1,14 @@
+[package]
+name = "basket_weights"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[[test]]
+name = "basket_weights"
+path = "../basket_weights.rs"
+
+[dev-dependencies]
+soroban-sdk = { version = "29", features = ["testutils"] }

@@ -98,6 +98,7 @@ mod migration_tests {
         let env = Env::default();
         env.mock_all_auths();
 
+        let admin = Address::generate(&env);
         let user = Address::generate(&env);
 
         // Register stub vaults
@@ -118,7 +119,7 @@ mod migration_tests {
 
         // Initialize with a 30-day window starting from ledger time 0
         let expiry = env.ledger().timestamp() + MIGRATION_WINDOW_SECS;
-        migrator.initialize(&old_vault, &new_vault, &expiry);
+        migrator.initialize(&admin, &old_vault, &new_vault, &expiry);
 
         Setup { env, migrator, old_vault, new_vault, user }
     }
@@ -287,9 +288,10 @@ mod migration_tests {
 
     #[test]
     fn test_double_initialize_fails() {
-        let Setup { env: _, migrator, old_vault, new_vault, .. } = setup();
+        let Setup { env, migrator, old_vault, new_vault, .. } = setup();
+        let admin = Address::generate(&env);
 
-        let result = migrator.try_initialize(&old_vault, &new_vault, &(MIGRATION_WINDOW_SECS * 2));
+        let result = migrator.try_initialize(&admin, &old_vault, &new_vault, &(MIGRATION_WINDOW_SECS * 2));
         assert_eq!(result, Err(Ok(MigrationError::AlreadyInitialized)));
     }
 
@@ -298,12 +300,112 @@ mod migration_tests {
         let env = Env::default();
         env.mock_all_auths();
 
+        let admin = Address::generate(&env);
         let vault = env.register_contract(None, StubVault);
         let migrator_addr = env.register_contract(None, VaultMigrator);
         let migrator = VaultMigratorClient::new(&env, &migrator_addr);
 
-        let result = migrator.try_initialize(&vault, &vault, &MIGRATION_WINDOW_SECS);
+        let result = migrator.try_initialize(&admin, &vault, &vault, &MIGRATION_WINDOW_SECS);
         assert_eq!(result, Err(Ok(MigrationError::InvalidAddress)));
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_initialize_requires_auth() {
+        let env = Env::default();
+        // Do NOT call env.mock_all_auths()
+        let admin = Address::generate(&env);
+        let old_vault = env.register_contract(None, StubVault);
+        let new_vault = env.register_contract(None, StubVault);
+        let migrator_addr = env.register_contract(None, VaultMigrator);
+        let migrator = VaultMigratorClient::new(&env, &migrator_addr);
+
+        migrator.initialize(&admin, &old_vault, &new_vault, &MIGRATION_WINDOW_SECS);
+    }
+
+    #[test]
+    fn test_initialize_rejects_past_or_current_expiry() {
+        let env = Env::default();
+        env.mock_all_auths();
+        env.ledger().with_mut(|l| {
+            l.timestamp = 1_000;
+        });
+
+        let admin = Address::generate(&env);
+        let old_vault = env.register_contract(None, StubVault);
+        let new_vault = env.register_contract(None, StubVault);
+        let migrator_addr = env.register_contract(None, VaultMigrator);
+        let migrator = VaultMigratorClient::new(&env, &migrator_addr);
+
+        // Current timestamp == expiry
+        let res_eq = migrator.try_initialize(&admin, &old_vault, &new_vault, &1_000);
+        assert_eq!(res_eq, Err(Ok(MigrationError::Expired)));
+        assert_eq!(migrator.old_vault(), None);
+        assert_eq!(migrator.new_vault(), None);
+        assert_eq!(migrator.expiry_timestamp(), 0);
+
+        // Past timestamp < current
+        let res_past = migrator.try_initialize(&admin, &old_vault, &new_vault, &999);
+        assert_eq!(res_past, Err(Ok(MigrationError::Expired)));
+        assert_eq!(migrator.old_vault(), None);
+        assert_eq!(migrator.new_vault(), None);
+        assert_eq!(migrator.expiry_timestamp(), 0);
+    }
+
+    #[test]
+    fn test_migrate_rejects_negative_slippage_floors() {
+        let Setup { env, migrator, old_vault, new_vault, user } = setup();
+
+        let res1 = migrator.try_migrate(&user, &50_i128, &-1_i128, &0_i128);
+        assert_eq!(res1, Err(Ok(MigrationError::SlippageExceeded)));
+
+        let res2 = migrator.try_migrate(&user, &50_i128, &0_i128, &-1_i128);
+        assert_eq!(res2, Err(Ok(MigrationError::SlippageExceeded)));
+
+        let old_client = StubVaultClient::new(&env, &old_vault);
+        let new_client = StubVaultClient::new(&env, &new_vault);
+        assert_eq!(old_client.balance_of(&user), 100);
+        assert_eq!(new_client.balance_of(&user), 0);
+    }
+
+    #[test]
+    fn test_migrate_rejects_zero_output_legs() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let admin = Address::generate(&env);
+        let user = Address::generate(&env);
+
+        // Leg 1 produces 0 underlying_out (redeem_per_share = 0)
+        let old_vault_zero = env.register_contract(None, StubVault);
+        let new_vault = env.register_contract(None, StubVault);
+        StubVaultClient::new(&env, &old_vault_zero).setup(&user, &100_i128, &0_i128, &1_i128);
+        StubVaultClient::new(&env, &new_vault).setup(&user, &0_i128, &1_i128, &1_i128);
+
+        let migrator_addr = env.register_contract(None, VaultMigrator);
+        let migrator = VaultMigratorClient::new(&env, &migrator_addr);
+        let expiry = env.ledger().timestamp() + MIGRATION_WINDOW_SECS;
+        migrator.initialize(&admin, &old_vault_zero, &new_vault, &expiry);
+
+        let res_leg1 = migrator.try_migrate(&user, &50_i128, &0_i128, &0_i128);
+        assert_eq!(res_leg1, Err(Ok(MigrationError::SlippageExceeded)));
+        assert_eq!(StubVaultClient::new(&env, &old_vault_zero).balance_of(&user), 100);
+        assert_eq!(StubVaultClient::new(&env, &new_vault).balance_of(&user), 0);
+
+        // Leg 2 produces 0 new_shares (deposit_price = 1000 > underlying_out = 100)
+        let old_vault_ok = env.register_contract(None, StubVault);
+        let new_vault_zero = env.register_contract(None, StubVault);
+        StubVaultClient::new(&env, &old_vault_ok).setup(&user, &100_i128, &2_i128, &1_i128);
+        StubVaultClient::new(&env, &new_vault_zero).setup(&user, &0_i128, &1_i128, &1000_i128);
+
+        let migrator_addr2 = env.register_contract(None, VaultMigrator);
+        let migrator2 = VaultMigratorClient::new(&env, &migrator_addr2);
+        migrator2.initialize(&admin, &old_vault_ok, &new_vault_zero, &expiry);
+
+        let res_leg2 = migrator2.try_migrate(&user, &50_i128, &0_i128, &0_i128);
+        assert_eq!(res_leg2, Err(Ok(MigrationError::SlippageExceeded)));
+        assert_eq!(StubVaultClient::new(&env, &old_vault_ok).balance_of(&user), 100);
+        assert_eq!(StubVaultClient::new(&env, &new_vault_zero).balance_of(&user), 0);
     }
 
     // -----------------------------------------------------------------------
@@ -315,6 +417,7 @@ mod migration_tests {
         let env = Env::default();
         env.mock_all_auths();
 
+        let admin = Address::generate(&env);
         let user = Address::generate(&env);
         let migrator_addr = env.register_contract(None, VaultMigrator);
         let migrator = VaultMigratorClient::new(&env, &migrator_addr);

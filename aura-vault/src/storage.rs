@@ -9,7 +9,19 @@ pub struct VaultState {
 }
 
 #[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct KeeperRecord {
+    pub address: Address,
+    pub harvest_count: u64,
+    pub total_yield_harvested: i128,
+    pub last_harvest_ledger: u32,
+    pub registered_at: u64,
+}
+
+#[contracttype]
 pub enum DataKey {
+    KeeperList,
+    KeeperRecord(Address),
     Initialized,
     Admin,
     UnderlyingToken,

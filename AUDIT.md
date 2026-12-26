@@ -31,6 +31,17 @@ No critical findings remain open.
 
 ---
 
+## Dependency Audit Tracking (Issue #1716)
+
+- **Workflow**: [`.github/workflows/security-audit.yml`](.github/workflows/security-audit.yml)
+- **Run**: `50267121489` (`npm-audit` and `cargo-audit` failed)
+- **Scope**:
+  - `npm audit --audit-level=high` in `backend`, `frontend`, `mobile`, and `contracts`
+  - `cargo audit` in `aura-vault` and `aura-migration`
+- **Next Action**: Inspect the `npm-audit-*` and `cargo-audit-*` workflow artifacts from run `50267121489` in an environment with `gh`, `npm`, and `cargo-audit` access, then update the affected lockfiles (`package-lock.json` / `Cargo.lock`) or `Cargo.toml` / `package.json` constraints.
+
+---
+
 ## Scope
 
 ```
@@ -298,3 +309,9 @@ Expose `total_shares()` as a read-only view. Off-chain monitoring scripts should
 ---
 
 *This report was produced as part of an internal security audit. It covers the contract source at the time of review. Any subsequent changes to the codebase should be re-audited before production deployment.*
+
+## Nightly Dependency Audit (#1513)
+
+- **Workflow run:** `https://github.com/soterika/aura-vault-protocol/actions/runs/45016827141`
+- **Status:** Blocked in this environment — `npm` and `cargo-audit` are not installed locally, and GitHub Actions artifacts cannot be downloaded from the sandbox.
+- **Next steps:** Download the `npm-audit-*` and `cargo-audit-*` artifacts from the workflow run above, then run `npm audit fix` (in `backend`, `frontend`, `mobile`, `contracts`) and `cargo update` / `cargo audit` (in `aura-vault`, `aura-migration`) to resolve the reported high/critical vulnerabilities.

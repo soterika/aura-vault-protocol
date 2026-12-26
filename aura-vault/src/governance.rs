@@ -93,7 +93,7 @@ pub enum OpStatus {
     Ready,
     /// Successfully executed on-chain.
     Executed,
-    /// Expired before threshold was reached.
+    /// Expired before execution.
     Expired,
     /// Cancelled by the proposer before execution.
     Cancelled,
@@ -144,6 +144,7 @@ pub enum ProposalViewStatus {
     Executable,
     Executed,
     Expired,
+    Cancelled,
 }
 
 // ---------------------------------------------------------------------------
@@ -270,7 +271,7 @@ pub fn sign_operation(env: &Env, signer: Address, op_id: u64) -> Result<(), Vaul
 
     // Check expiry
     let now = env.ledger().timestamp();
-    if now > op.expires_at && op.status == OpStatus::Pending {
+    if past_deadline(&op, now) {
         return Err(VaultError::OperationExpired);
     }
 
@@ -341,7 +342,7 @@ pub fn execute_multisig_op(
     let mut op = get_op(env, op_id).ok_or(VaultError::OperationNotFound)?;
 
     let now = env.ledger().timestamp();
-    if now > op.expires_at && op.status == OpStatus::Pending {
+    if past_deadline(&op, now) {
         return Err(VaultError::OperationExpired);
     }
     if matches!(&op.op_type, OpType::SetStrategy(_))
@@ -384,7 +385,7 @@ pub fn execute_multisig_op(
 /// Cancel an operation before execution. Only its proposer may cancel it.
 pub fn cancel_multisig_op(env: &Env, proposer: Address, op_id: u64) -> Result<(), VaultError> {
     proposer.require_auth();
-    let mut op = get_op(env, op_id).ok_or(VaultError::OperationNotFound)?;
+    let mut op = get_operation(env, op_id).ok_or(VaultError::OperationNotFound)?;
     if op.proposer != proposer {
         return Err(VaultError::NotASigner);
     }
@@ -405,26 +406,20 @@ pub fn cancel_multisig_op(env: &Env, proposer: Address, op_id: u64) -> Result<()
     Ok(())
 }
 
-/// Read the current status of a multi-sig operation.
+// The deadline is inclusive. Only live operations can transition to Expired.
+fn past_deadline(op: &MultiSigOp, now: u64) -> bool {
+    matches!(op.status, OpStatus::Pending | OpStatus::Ready) && now > op.expires_at
+}
+
 pub fn get_operation_status(env: &Env, op_id: u64) -> Option<OpStatus> {
-    get_op(env, op_id).map(|op| {
-        let now = env.ledger().timestamp();
-        if op.status == OpStatus::Pending && now > op.expires_at {
-            OpStatus::Expired
-        } else {
-            op.status
-        }
-    })
+    get_operation(env, op_id).map(|op| op.status)
 }
 
 /// Persist an expired proposal transition and emit its lifecycle event.
 /// Anyone may call this permissionless cleanup entrypoint after expiry.
 pub fn expire_operation(env: &Env, op_id: u64) -> Result<bool, VaultError> {
     let mut op = get_op(env, op_id).ok_or(VaultError::OperationNotFound)?;
-    if matches!(op.status, OpStatus::Expired | OpStatus::Executed) {
-        return Ok(false);
-    }
-    if env.ledger().timestamp() <= op.expires_at {
+    if !past_deadline(&op, env.ledger().timestamp()) {
         return Ok(false);
     }
     op.status = OpStatus::Expired;
@@ -436,22 +431,23 @@ pub fn expire_operation(env: &Env, op_id: u64) -> Result<bool, VaultError> {
 
 /// Return the full operation record.
 pub fn get_operation(env: &Env, op_id: u64) -> Option<MultiSigOp> {
-    get_op(env, op_id)
+    let mut op = get_op(env, op_id)?;
+    if past_deadline(&op, env.ledger().timestamp()) {
+        op.status = OpStatus::Expired;
+    }
+    Some(op)
 }
 
 /// Return one proposal in the frontend-friendly view format.
 pub fn get_proposal_view(env: &Env, id: u64) -> Option<ProposalView> {
-    let op = get_op(env, id)?;
+    let op = get_operation(env, id)?;
     let now = env.ledger().timestamp();
-    let status = if matches!(op.status, OpStatus::Pending | OpStatus::Ready) && now > op.expires_at {
-        ProposalViewStatus::Expired
-    } else {
-        match op.status {
-            OpStatus::Pending => ProposalViewStatus::Pending,
-            OpStatus::Ready => ProposalViewStatus::Executable,
-            OpStatus::Executed => ProposalViewStatus::Executed,
-            OpStatus::Expired => ProposalViewStatus::Expired,
-        }
+    let status = match op.status {
+        OpStatus::Pending => ProposalViewStatus::Pending,
+        OpStatus::Ready => ProposalViewStatus::Executable,
+        OpStatus::Executed => ProposalViewStatus::Executed,
+        OpStatus::Expired => ProposalViewStatus::Expired,
+        OpStatus::Cancelled => ProposalViewStatus::Cancelled,
     };
     let executable_at = if matches!(&status, ProposalViewStatus::Executable) {
         Some(now)
@@ -679,5 +675,73 @@ mod integration_tests {
             execute_multisig_op(&env, proposer, proposal_id),
             Err(VaultError::ProposalCancelled)
         ));
+    }
+
+    #[test]
+    fn expiry_boundary_views() {
+        use soroban_sdk::testutils::Events as _;
+
+        for signed in [false, true] {
+            let env = Env::default();
+            env.mock_all_auths();
+            let contract = env.register(crate::AuraVault, ());
+            env.as_contract(&contract, || {
+                let owner = Address::generate(&env);
+                let other = Address::generate(&env);
+                initialize_governance(&env, soroban_sdk::vec![&env, owner.clone(), other.clone()]).unwrap();
+                let propose = || propose_operation(&env, owner.clone(), OpType::SetThreshold(1)).unwrap();
+                let id = propose();
+                if signed {
+                    sign_operation(&env, other.clone(), id).unwrap();
+                }
+                let cancelled = propose();
+                cancel_multisig_op(&env, owner.clone(), cancelled).unwrap();
+                let done = propose();
+                sign_operation(&env, other, done).unwrap();
+                let deadline = get_operation(&env, id).unwrap().expires_at;
+                env.ledger().set_timestamp(deadline - 1);
+                execute_multisig_op(&env, owner.clone(), done).unwrap();
+                let active = propose();
+                let check = |expired: bool| {
+                    let (state, view) = if expired {
+                        (OpStatus::Expired, ProposalViewStatus::Expired)
+                    } else if signed {
+                        (OpStatus::Ready, ProposalViewStatus::Executable)
+                    } else {
+                        (OpStatus::Pending, ProposalViewStatus::Pending)
+                    };
+                    assert_eq!(get_operation_status(&env, id), Some(state.clone()));
+                    assert_eq!(get_operation(&env, id).unwrap().status, state);
+                    let single = get_proposal_view(&env, id).unwrap();
+                    assert_eq!(single.status, view);
+                    assert_eq!(single.executable_at.is_some(), signed && !expired);
+                    let all = get_proposal_views(&env);
+                    assert_eq!(all.iter().find(|v| v.id == id).map(|v| v.status),
+                               (!expired).then_some(view));
+                    let live = all.iter().find(|v| v.id == active).unwrap();
+                    assert_eq!(live.status, ProposalViewStatus::Pending);
+                    assert_eq!(live.votes, 1);
+                    assert_eq!(get_operation_status(&env, active), Some(OpStatus::Pending));
+                };
+                for time in [deadline - 1, deadline] {
+                    env.ledger().set_timestamp(time);
+                    check(false);
+                    assert!(!expire_operation(&env, id).unwrap());
+                    check(false);
+                }
+                env.ledger().set_timestamp(deadline + 1);
+                check(true);
+                let before = env.events().all().len();
+                assert!(expire_operation(&env, id).unwrap());
+                check(true);
+                for terminal in [id, cancelled, done] {
+                    assert!(!expire_operation(&env, terminal).unwrap());
+                }
+                assert_eq!(env.events().all().len(), before + 1);
+                assert_eq!(get_operation_status(&env, cancelled), Some(OpStatus::Cancelled));
+                assert_eq!(get_operation_status(&env, done), Some(OpStatus::Executed));
+                check(true);
+            });
+        }
     }
 }
