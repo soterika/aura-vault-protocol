@@ -1,51 +1,36 @@
 "use client";
 
-import { Moon, Sun } from "lucide-react";
-import { useTranslation } from "react-i18next";
-import { useTheme } from "./ThemeProvider";
-import "@/lib/i18n";
+import { Monitor, Moon, Sun } from "lucide-react";
+import { useTranslations } from "next-intl";
+import { useTheme, type Theme } from "./ThemeProvider";
+
+const NEXT_THEME: Record<Theme, Theme> = {
+  light: "dark",
+  dark: "system",
+  system: "light",
+};
 
 export function ThemeToggle() {
-  const { t } = useTranslation();
-  const { theme, setTheme } = useTheme();
+  const t = useTranslations("theme");
+  const { theme, resolvedTheme, setTheme, mounted } = useTheme();
+  const label = t(theme);
+  const Icon = !mounted || theme === "system"
+    ? Monitor
+    : resolvedTheme === "dark"
+      ? Moon
+      : Sun;
 
   return (
-    <div className="flex gap-1 rounded-lg border border-zinc-200 dark:border-zinc-700 p-1 bg-white dark:bg-zinc-900">
-      <button
-        onClick={() => setTheme("light")}
-        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
-          theme === "light"
-            ? "bg-zinc-100 dark:bg-zinc-800"
-            : "hover:bg-zinc-50 dark:hover:bg-zinc-800/50"
-        }`}
-        aria-label={t("theme.light")}
-      >
-        <Sun size={14} />
-        {t("theme.light")}
-      </button>
-      <button
-        onClick={() => setTheme("dark")}
-        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
-          theme === "dark"
-            ? "bg-zinc-100 dark:bg-zinc-800"
-            : "hover:bg-zinc-50 dark:hover:bg-zinc-800/50"
-        }`}
-        aria-label={t("theme.dark")}
-      >
-        <Moon size={14} />
-        {t("theme.dark")}
-      </button>
-      <button
-        onClick={() => setTheme("system")}
-        className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
-          theme === "system"
-            ? "bg-zinc-100 dark:bg-zinc-800"
-            : "hover:bg-zinc-50 dark:hover:bg-zinc-800/50"
-        }`}
-        aria-label={t("theme.auto")}
-      >
-        {t("theme.auto")}
-      </button>
-    </div>
+    <button
+      data-cy="theme-toggle-btn"
+      data-theme={theme}
+      type="button"
+      onClick={() => setTheme(NEXT_THEME[theme])}
+      aria-label={t("switchTo", { theme: t(NEXT_THEME[theme]) })}
+      title={label}
+      className="flex items-center justify-center rounded-lg p-2 text-zinc-600 transition-colors duration-200 hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:focus-visible:ring-zinc-100"
+    >
+      <Icon aria-hidden="true" size={18} />
+    </button>
   );
 }

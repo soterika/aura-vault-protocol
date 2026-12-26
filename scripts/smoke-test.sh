@@ -1,43 +1,56 @@
 #!/usr/bin/env bash
-# smoke-test.sh — Basic liveness and readiness check for aura-vault-protocol backend.
+# scripts/smoke-test.sh
+#
+# Thin shell wrapper invoked by blue-green-deploy.yml after each traffic switch.
+# Delegates to backend/scripts/smoke-test.ts for the actual test logic.
 #
 # Usage:
-#   smoke-test.sh [--host <hostname>] [--port <port>] [--retries <n>] [--interval <seconds>]
+#   BASE_URL=https://staging.aura-vault.xyz bash scripts/smoke-test.sh
 #
-# Exits 0 when the health endpoint returns HTTP 200; exits 1 after all retries exhausted.
+# Environment variables:
+#   BASE_URL          Backend base URL (required)
+#   SMOKE_TIMEOUT_MS  Per-request timeout in milliseconds (default 10000)
+#   TEST_WALLET       Stellar wallet address for auth smoke test
+#   MAX_STATS_AGE_MS  Maximum stats freshness window in ms (default 120000)
+#
+# The script enforces a 55-second hard wall-clock limit via the `timeout`
+# command. Any non-zero exit from the TypeScript runner is propagated verbatim
+# so the CI/CD pipeline can detect and roll back a failed deployment.
+#
+# Closes #947, #1252
 
 set -euo pipefail
 
-HOST="localhost"
-PORT="3000"
-RETRIES=10
-INTERVAL=5
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --host)     HOST="$2";     shift 2 ;;
-    --port)     PORT="$2";     shift 2 ;;
-    --retries)  RETRIES="$2";  shift 2 ;;
-    --interval) INTERVAL="$2"; shift 2 ;;
-    *) echo "Unknown flag: $1" >&2; exit 1 ;;
-  esac
-done
+# ── Defaults ─────────────────────────────────────────────────────────────────
+BASE_URL="${BASE_URL:-http://localhost:3001}"
+SMOKE_TIMEOUT_MS="${SMOKE_TIMEOUT_MS:-10000}"
+MAX_STATS_AGE_MS="${MAX_STATS_AGE_MS:-120000}"
+HARD_TIMEOUT_SECS=55
 
-HEALTH_URL="http://${HOST}:${PORT}/health"
+# ── Locate Node / npx ────────────────────────────────────────────────────────
+if ! command -v node &>/dev/null; then
+  echo "[smoke-test] ERROR: node is not available on PATH" >&2
+  exit 1
+fi
 
-log() { echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] $*"; }
+NODE_VERSION=$(node --version)
+echo "[smoke-test] Node: ${NODE_VERSION}"
+echo "[smoke-test] Target: ${BASE_URL}"
+echo "[smoke-test] Hard timeout: ${HARD_TIMEOUT_SECS}s"
+echo ""
 
-log "Smoke test: GET $HEALTH_URL (retries=$RETRIES, interval=${INTERVAL}s)"
+# ── Run the TypeScript smoke test suite ──────────────────────────────────────
+export BASE_URL SMOKE_TIMEOUT_MS MAX_STATS_AGE_MS
 
-for i in $(seq 1 "$RETRIES"); do
-  HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 "$HEALTH_URL" || echo "000")
-  if [[ "$HTTP_CODE" == "200" ]]; then
-    log "Smoke test passed (attempt $i, HTTP $HTTP_CODE)"
-    exit 0
-  fi
-  log "Attempt $i/$RETRIES failed (HTTP $HTTP_CODE) — retrying in ${INTERVAL}s"
-  sleep "$INTERVAL"
-done
-
-log "ERROR: smoke test failed after $RETRIES attempts" >&2
-exit 1
+# Use `timeout` to enforce the 30-second wall-clock limit.
+# `timeout` is available on Linux (GNU coreutils) and macOS (via brew coreutils).
+if command -v timeout &>/dev/null; then
+  exec timeout "${HARD_TIMEOUT_SECS}" \
+    npx --yes tsx "${REPO_ROOT}/backend/scripts/smoke-test.ts"
+else
+  # Fallback: no timeout command (CI should always have it)
+  echo "[smoke-test] WARNING: timeout(1) not found; running without hard limit" >&2
+  exec npx --yes tsx "${REPO_ROOT}/backend/scripts/smoke-test.ts"
+fi

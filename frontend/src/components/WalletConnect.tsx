@@ -1,178 +1,231 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import dynamic from "next/dynamic";
+import { ChevronDown, RefreshCw, Wallet as WalletIcon } from "lucide-react";
+import type { SupportedWalletId, WalletInfo } from "./WalletSelectionModal";
+import { WalletLogo } from "./WalletLogo";
+import { useWalletStore } from "@/lib/walletStore";
+import { WalletDisconnectControl } from "@/components/WalletDisconnectControl";
 
-interface WalletState {
-  address: string | null;
-  network: string | null;
-  connected: boolean;
+const WalletSelectionModal = dynamic(
+  () => import("./WalletSelectionModal").then((mod) => mod.WalletSelectionModal),
+  { ssr: false }
+);
+
+const STORAGE_KEY = "aura_wallet_state";
+const LAST_WALLET_KEY = "aura_last_wallet_type";
+type SavedWallet = { type: SupportedWalletId; address: string; network: string; connected: true };
+export type WalletType = SupportedWalletId;
+export type WalletState = SavedWallet;
+type WalletExtension = {
+  isConnected?: () => Promise<boolean | { isConnected?: boolean }>;
+  getAddress?: () => Promise<string | { address?: string; error?: unknown }>;
+  getPublicKey?: () => Promise<string>;
+  requestAccess?: () => Promise<string | { address?: string; error?: unknown }>;
+  connect?: () => Promise<string | { address?: string }>;
+};
+
+const walletCatalog: Omit<WalletInfo, "isInstalled">[] = [
+  { id: "freighter", name: "Freighter", description: "Official Stellar browser wallet", installUrl: "https://www.freighter.app/", installInstructions: "Install Freighter, unlock your wallet, then try connecting again." },
+  { id: "lobstr", name: "Lobstr", description: "Stellar wallet by LOBSTR", installUrl: "https://lobstr.co/", installInstructions: "Install the Lobstr Signer extension and unlock it before connecting." },
+  { id: "xbull", name: "xBull", description: "Stellar and Soroban wallet", installUrl: "https://xbull.app/", installInstructions: "Install and unlock the xBull browser extension before connecting." },
+];
+
+export const SUPPORTED_WALLETS_METADATA = Object.fromEntries(walletCatalog.map(({ id, ...metadata }) => [id, metadata])) as Record<SupportedWalletId, Omit<WalletInfo, "id" | "isInstalled">>;
+
+export function detectInstalledWallets(): Record<SupportedWalletId, boolean> {
+  if (typeof window === "undefined") return { freighter: false, lobstr: false, xbull: false };
+  const globals = window as unknown as Record<string, unknown>;
+  return {
+    freighter: Boolean(globals.freighterApi || globals.freighter),
+    lobstr: Boolean(globals.lobstr || globals.lobstrSignerExtension),
+    xbull: Boolean(globals.xBullSDK || globals.xbull),
+  };
 }
 
-const STORAGE_KEY = "aura_last_wallet";
-
-function truncate(addr: string) {
-  return `${addr.slice(0, 6)}...${addr.slice(-4)}`;
+function readAddress(value: unknown): string | null {
+  if (typeof value === "string") return value;
+  if (value && typeof value === "object" && "address" in value && typeof value.address === "string") return value.address;
+  return null;
 }
 
-export default function WalletConnect() {
-  const [wallet, setWallet] = useState<WalletState>({ address: null, network: null, connected: false });
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+function getExtension(id: SupportedWalletId): WalletExtension | undefined {
+  const globals = window as unknown as Record<string, WalletExtension | undefined>;
+  if (id === "freighter") return globals.freighterApi ?? globals.freighter;
+  if (id === "lobstr") return globals.lobstr ?? globals.lobstrSignerExtension;
+  return globals.xBullSDK ?? globals.xbull;
+}
 
-  // Restore last session on mount
-  useEffect(() => {
-    const saved = sessionStorage.getItem(STORAGE_KEY);
-    if (saved) {
-      try {
-        setWallet(JSON.parse(saved));
-      } catch {
-        sessionStorage.removeItem(STORAGE_KEY);
-      }
+export function truncateAddress(address: string): string {
+  return address.length > 10 ? `${address.slice(0, 6)}…${address.slice(-4)}` : address;
+}
+
+export function truncate(address: string): string {
+  return address.length > 10 ? `${address.slice(0, 6)}...${address.slice(-4)}` : address || "";
+}
+
+export async function connectViaStellarWalletsKit(id: SupportedWalletId): Promise<{ address: string; network: string; usedFallback: true }> {
+  if (typeof window === "undefined") throw new Error("Window object is not available.");
+  const api = getExtension(id);
+  if (!api) throw new Error(`${walletCatalog.find((wallet) => wallet.id === id)?.name ?? id} is not installed.`);
+  const value = api.requestAccess ? await api.requestAccess() : api.getPublicKey ? await api.getPublicKey() : null;
+  const address = readAddress(value);
+  if (!address) throw new Error(`${walletCatalog.find((wallet) => wallet.id === id)?.name ?? id} connection returned no public key.`);
+  return { address, network: "TESTNET", usedFallback: true };
+}
+
+function isUserDeclinedError(cause: unknown): boolean {
+  if (cause === -4) return true;
+  if (typeof cause === "object" && cause !== null) {
+    const record = cause as { code?: unknown; message?: unknown };
+    if (record.code === -4 || record.code === "-4" || record.code === "USER_DECLINED") {
+      return true;
     }
+    if (typeof record.message === "string" && /user declined/i.test(record.message)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export default function WalletConnect({ onConnected, onDisconnected }: { onConnected?: () => void; onDisconnected?: () => void } = {}) {
+  const { address, network, connected, loading, error, setConnected, setDisconnected, setLoading, setError } = useWalletStore();
+  const [wallet, setWallet] = useState<WalletState | null>(null);
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isReconnecting, setIsReconnecting] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const [installed, setInstalled] = useState<Record<SupportedWalletId, boolean>>({ freighter: false, lobstr: false, xbull: false });
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(null), 3000);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  useEffect(() => {
+    setInstalled(detectInstalledWallets());
   }, []);
 
-  const connect = useCallback(async () => {
-    setError(null);
-    setLoading(true);
-    try {
-      const api = (window as any).freighterApi;
+  // Restore only public wallet state. Freighter APIs used here are read-only;
+  // requestAccess is intentionally reserved for an explicit user connection.
+  useEffect(() => {
+    let cancelled = false;
+    const restore = async () => {
+      setIsReconnecting(true);
+      let parsed: SavedWallet | null = null;
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        const candidate = raw ? JSON.parse(raw) as Partial<SavedWallet> : null;
+        if (candidate?.connected && candidate.address && candidate.type === "freighter") parsed = candidate as SavedWallet;
+      } catch { /* ignore malformed or blocked storage */ }
+      if (!parsed) {
+        if (!cancelled) setIsReconnecting(false);
+        return;
+      }
+      const api = getExtension("freighter");
       if (!api) {
-        setError("Freighter wallet not found. Please install the extension.");
+        try { localStorage.removeItem(STORAGE_KEY); } catch { /* storage is optional */ }
+        if (!cancelled) { setDisconnected(); setIsReconnecting(false); }
         return;
       }
-      const connected = await api.isConnected();
-      if (!connected) {
-        setError("Freighter is not connected. Please unlock your wallet.");
+      try {
+        let authorized = false;
+        if (api.isConnected) {
+          const result = await api.isConnected();
+          authorized = typeof result === "boolean" ? result : result.isConnected === true;
+        }
+        let currentAddress: string | null = null;
+        if (authorized && api.getAddress) currentAddress = readAddress(await api.getAddress());
+        if (!currentAddress && authorized && api.getPublicKey) currentAddress = await api.getPublicKey();
+        if (!authorized && !api.isConnected && api.getPublicKey) currentAddress = await api.getPublicKey();
+        if (!currentAddress || currentAddress !== parsed.address) throw new Error("Freighter access is no longer available");
+        if (cancelled) return;
+        setWallet(parsed);
+        setConnected(currentAddress, parsed.network || "TESTNET");
+      } catch {
+        try { localStorage.removeItem(STORAGE_KEY); } catch { /* storage is optional */ }
+        if (!cancelled) { setWallet(null); setDisconnected(); }
+      } finally {
+        if (!cancelled) setIsReconnecting(false);
+      }
+    };
+    void restore();
+    return () => { cancelled = true; };
+  }, [setConnected, setDisconnected]);
+
+  const wallets = useMemo(() => walletCatalog.map((wallet) => ({ ...wallet, isInstalled: installed[wallet.id] })), [installed]);
+
+  const connectWallet = useCallback(async (id: SupportedWalletId) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const api = getExtension(id);
+      if (!api) throw new Error(`${walletCatalog.find((wallet) => wallet.id === id)?.name ?? id} is not installed.`);
+      // All methods that can display a wallet permission prompt are reached
+      // only after the user explicitly selects a wallet in the modal.
+      const result = id === "freighter"
+        ? (api.requestAccess ? await api.requestAccess() : api.getPublicKey ? await api.getPublicKey() : null)
+        : id === "lobstr"
+          ? (api.requestAccess ? await api.requestAccess() : api.getPublicKey ? await api.getPublicKey() : null)
+          : (api.connect ? await api.connect() : api.getPublicKey ? await api.getPublicKey() : null);
+      const walletAddress = readAddress(result);
+      if (!walletAddress) throw new Error("The wallet did not return a public address or connection was declined.");
+      const next: SavedWallet = { type: id, address: walletAddress, network: "TESTNET", connected: true };
+      setWallet(next);
+      setConnected(walletAddress, next.network);
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+        localStorage.setItem(LAST_WALLET_KEY, id);
+      } catch { /* connecting remains usable when storage is blocked */ }
+      setIsModalOpen(false);
+      onConnected?.();
+    } catch (cause) {
+      if (isUserDeclinedError(cause)) {
+        setToast("Wallet connection cancelled");
+        setIsModalOpen(false);
         return;
       }
-      const address = await api.getPublicKey();
-      const network = (await api.getNetwork()) as string;
-      const state: WalletState = { address, network: network.toUpperCase(), connected: true };
-      setWallet(state);
-      sessionStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch (err: any) {
-      setError(err?.message ?? "Failed to connect wallet");
+      setError(cause instanceof Error ? cause.message : "Could not connect wallet.");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [onConnected, setConnected, setError, setLoading]);
 
   const disconnect = useCallback(() => {
-    const empty: WalletState = { address: null, network: null, connected: false };
-    setWallet(empty);
-    sessionStorage.removeItem(STORAGE_KEY);
-    setError(null);
-  }, []);
-
-  return (
-    <div className="flex flex-col gap-4 w-full">
-      {/* Wallet bar */}
-      <div className="flex items-center gap-3">
-        {wallet.connected ? (
-          <>
-            <span
-              data-cy="network-badge"
-              className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-900 dark:text-emerald-300"
-            >
-              {wallet.network}
-            </span>
-            <span data-cy="wallet-address" className="font-mono text-sm text-zinc-700 dark:text-zinc-300">
-              {truncate(wallet.address!)}
-            </span>
-            <button
-              data-cy="disconnect-wallet-btn"
-              onClick={disconnect}
-              className="ml-auto rounded-lg border border-zinc-300 px-3 py-1.5 text-sm font-medium hover:bg-zinc-100 dark:border-zinc-600 dark:hover:bg-zinc-800"
-            >
-              Disconnect
-            </button>
-          </>
-        ) : (
-          <button
-            data-cy="connect-wallet-btn"
-            onClick={connect}
-            disabled={loading}
-            className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-700 disabled:opacity-50 dark:bg-zinc-100 dark:text-black"
-          >
-            {loading ? "Connecting…" : "Connect Wallet"}
-          </button>
-        )}
-      </div>
-
-      {error && (
-        <p className="text-sm text-red-600 dark:text-red-400" role="alert">
-          {error}
-        </p>
-      )}
-
-      {/* Portfolio section — only when connected */}
-      {wallet.connected && (
-        <PortfolioSection address={wallet.address!} />
-      )}
-    </div>
-  );
-}
-
-function PortfolioSection({ address }: { address: string }) {
-  const [data, setData] = useState<{ totalAssets: string; shareBalance: string; pricePerShare: string } | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
-
-  const load = useCallback(async () => {
-    setRefreshing(true);
     try {
-      // Fetch from backend API
-      const [assetsRes, balanceRes] = await Promise.all([
-        fetch(`/api/vault/total_assets`),
-        fetch(`/api/vault/balance_of?address=${encodeURIComponent(address)}`),
-      ]);
-      const assets = assetsRes.ok ? await assetsRes.json() : { total: "0" };
-      const balance = balanceRes.ok ? await balanceRes.json() : { balance: "0" };
-      const total = BigInt(assets.total ?? 0);
-      const shares = BigInt(balance.balance ?? 0);
-      const pps = total > 0n && shares > 0n ? (total * 10000n / shares).toString() : "10000";
-      setData({ totalAssets: assets.total ?? "0", shareBalance: balance.balance ?? "0", pricePerShare: pps });
-    } catch {
-      setData({ totalAssets: "—", shareBalance: "—", pricePerShare: "—" });
-    } finally {
-      setRefreshing(false);
-    }
-  }, [address]);
+      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(LAST_WALLET_KEY);
+    } catch { /* store state is still cleared if storage is unavailable */ }
+    setWallet(null);
+    setDisconnected();
+    setIsModalOpen(false);
+    onDisconnected?.();
+  }, [onDisconnected, setDisconnected]);
 
-  useEffect(() => { load(); }, [load]);
+  if (isReconnecting || loading) {
+    return <button type="button" disabled aria-live="polite" className="inline-flex min-h-10 items-center gap-2 rounded-lg border px-3 py-2 text-sm"><RefreshCw size={15} className="animate-spin" aria-hidden="true" />Reconnecting…</button>;
+  }
+
+  if (connected && address) {
+    return (
+      <div className="flex items-center gap-2">
+        <span className="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm" data-testid="active-wallet-indicator" title={`${network ?? "Stellar"} ${wallet?.type ?? "wallet"}`}><WalletLogo walletId={wallet?.type} size={16} />{truncateAddress(address)}</span>
+        <WalletDisconnectControl address={address} onConfirm={disconnect} />
+      </div>
+    );
+  }
 
   return (
-    <section data-cy="portfolio-section" className="rounded-xl border border-zinc-200 p-4 dark:border-zinc-700">
-      <div className="flex items-center justify-between mb-3">
-        <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">Portfolio</h2>
-        <button
-          data-cy="refresh-btn"
-          onClick={load}
-          disabled={refreshing}
-          className="text-xs text-zinc-500 hover:text-zinc-800 disabled:opacity-50 dark:hover:text-zinc-200"
-        >
-          {refreshing ? "Refreshing…" : "↻ Refresh"}
-        </button>
+    <>
+      <div className="flex flex-col items-end gap-1">
+        <button type="button" onClick={() => setIsModalOpen(true)} className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"><WalletIcon size={16} aria-hidden="true" />Connect Wallet<ChevronDown size={14} aria-hidden="true" /></button>
+        {toast && <span role="status" data-testid="wallet-cancelled-toast" className="max-w-xs text-right text-xs text-zinc-600 dark:text-zinc-300">{toast}</span>}
+        {error && <span role="alert" className="max-w-xs text-right text-xs text-red-600">{error}</span>}
       </div>
-      <dl className="grid grid-cols-3 gap-4 text-center">
-        <div>
-          <dt className="text-xs text-zinc-500 mb-1">Total Vault Assets</dt>
-          <dd data-cy="total-assets" className="font-mono text-sm font-semibold">
-            {data?.totalAssets ?? "—"}
-          </dd>
-        </div>
-        <div>
-          <dt className="text-xs text-zinc-500 mb-1">Your Shares</dt>
-          <dd data-cy="share-balance" className="font-mono text-sm font-semibold">
-            {data?.shareBalance ?? "—"}
-          </dd>
-        </div>
-        <div>
-          <dt className="text-xs text-zinc-500 mb-1">Price / Share</dt>
-          <dd data-cy="price-per-share" className="font-mono text-sm font-semibold">
-            {data?.pricePerShare ?? "—"}
-          </dd>
-        </div>
-      </dl>
-    </section>
+      {isModalOpen && (
+        <WalletSelectionModal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} wallets={wallets} onSelectWallet={connectWallet} isConnecting={loading} connectingWalletId={null} errorMessage={error} />
+      )}
+    </>
   );
 }
