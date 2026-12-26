@@ -29,9 +29,43 @@ const cache = new Map<
 >();
 
 const CACHE_TTL_MS = 30_000;
+export const PORTFOLIO_CACHE_MAX_ENTRIES = 100;
 
 export function clearPortfolioCache(): void {
   cache.clear();
+}
+
+export function getPortfolioCacheSize(): number {
+  return cache.size;
+}
+
+function setCacheEntry(
+  cacheKey: string,
+  data: PortfolioResponse,
+  now: number
+): void {
+  for (const [key, entry] of cache) {
+    if (entry.expiresAt <= now) {
+      cache.delete(key);
+    }
+  }
+
+  if (cache.has(cacheKey)) {
+    cache.delete(cacheKey);
+  }
+
+  while (cache.size >= PORTFOLIO_CACHE_MAX_ENTRIES) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey === undefined) {
+      break;
+    }
+    cache.delete(oldestKey);
+  }
+
+  cache.set(cacheKey, {
+    data,
+    expiresAt: now + CACHE_TTL_MS,
+  });
 }
 
 const portfolioLimiter = rateLimit({
@@ -115,12 +149,18 @@ router.get(
 
     const cacheKey = `${userId}:${page}:${pageSize}`;
 
+    const now = Date.now();
     const cached = cache.get(cacheKey);
 
-    if (cached && cached.expiresAt > Date.now()) {
-      res.setHeader("X-Cache", "HIT");
-      res.json(cached.data);
-      return;
+    if (cached) {
+      if (cached.expiresAt > now) {
+        cache.delete(cacheKey);
+        cache.set(cacheKey, cached);
+        res.setHeader("X-Cache", "HIT");
+        res.json(cached.data);
+        return;
+      }
+      cache.delete(cacheKey);
     }
 
     try {
@@ -130,10 +170,7 @@ router.get(
         pageSize
       );
 
-      cache.set(cacheKey, {
-        data,
-        expiresAt: Date.now() + CACHE_TTL_MS,
-      });
+      setCacheEntry(cacheKey, data, now);
 
       res.setHeader("X-Cache", "MISS");
       res.json(data);

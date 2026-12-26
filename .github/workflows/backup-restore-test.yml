@@ -1,4 +1,12 @@
-name: Weekly Backup Restore Test
+name: Weekly Backup Restore Test (E2E Pipeline)
+
+# Owner Role: Platform / DevOps On-Call
+# Scope: End-to-end backup & restore pipeline verification.
+#   - Applies migrations, creates a fresh encrypted backup via backup-postgres.sh,
+#     restores into an isolated target (restore_test_ci_e2e_<run_id>),
+#     validates structured restore_test_passed output, and alerts Slack + GitHub.
+#   - Staggered 1 hour before db-restore-test.yml (which tests existing S3 snapshots
+#     and pushes Prometheus metrics).
 
 # ── Triggers ──────────────────────────────────────────────────────────────────
 on:
@@ -18,9 +26,9 @@ on:
         type: choice
         options: ["false", "true"]
 
-# Prevent parallel restore tests from stomping on each other
+# Prevent parallel e2e restore tests from stomping on each other
 concurrency:
-  group: backup-restore-test
+  group: backup-restore-test-e2e
   cancel-in-progress: false
 
 jobs:
@@ -131,7 +139,7 @@ jobs:
         env:
           BACKUP_BUCKET: ${{ secrets.BACKUP_BUCKET }}
           BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
-          TEST_DATABASE: restore_test_ci_${{ github.run_id }}
+          TEST_DATABASE: restore_test_ci_e2e_${{ github.run_id }}
         run: |
           chmod +x scripts/restore-test.sh
 
@@ -149,7 +157,7 @@ jobs:
         env:
           BACKUP_BUCKET: "dry-run-bucket"
           BACKUP_ENCRYPTION_KEY: "dry-run-key-00000000000000000000000000"
-          TEST_DATABASE: restore_test_ci_dryrun
+          TEST_DATABASE: restore_test_ci_e2e_dryrun
         run: |
           chmod +x scripts/restore-test.sh
           scripts/restore-test.sh --dry-run 2>&1 | tee /tmp/restore-test-output.txt
