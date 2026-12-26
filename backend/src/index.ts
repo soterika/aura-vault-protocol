@@ -21,6 +21,7 @@ import {
   getUserSessions,
   logout,
   refreshAccessToken,
+  TokenReuseError,
   revokeAllSessions,
   type Tier,
 } from "./auth.js";
@@ -177,13 +178,21 @@ app.post(
   async (req, res) => {
     const { refreshToken } = req.body as { refreshToken: string };
 
-    const tokens = await refreshAccessToken(refreshToken);
-    if (!tokens) {
-      res.status(401).json({ error: "Invalid or expired refresh token" });
-      return;
-    }
+    try {
+      const tokens = await refreshAccessToken(refreshToken);
+      if (!tokens) {
+        res.status(401).json({ error: "Invalid or expired refresh token" });
+        return;
+      }
 
-    res.json(tokens);
+      res.json(tokens);
+    } catch (err) {
+      if (err instanceof TokenReuseError) {
+        res.status(401).json({ error: "TOKEN_REUSE", code: "TOKEN_REUSE" });
+        return;
+      }
+      throw err;
+    }
   }
 );
 
