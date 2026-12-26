@@ -6,7 +6,7 @@ import VaultActions from "./VaultActions";
 import { useOnboarding } from "@/components/OnboardingChecklist";
 import { FinancialValue } from "./FinancialValue";
 import { EmptyState } from "./EmptyState";
-import { AnimatedShareBalance } from "./AnimatedShareBalance";
+import { useWalletStore } from "@/lib/walletStore";
 import { useAnimatedNumber } from "@/lib/useAnimatedNumber";
 import {
   useKeyboardShortcuts,
@@ -17,7 +17,6 @@ import { KeyboardShortcutHelp } from "./KeyboardShortcutHelp";
 import { useRouter } from "next/navigation";
 import { ExplorerLink } from "./ExplorerLink";
 import type { DeepLinkAction } from "@/lib/useDeepLink";
-import { ExplorerMenu } from "./ExplorerMenu";
 import VaultPauseBanner from "./VaultPauseBanner";
 import AdminPauseControls from "./AdminPauseControls";
 import { useVaultPause } from "@/lib/useVaultPause";
@@ -220,7 +219,7 @@ export default function VaultDashboard({
     const wsUrl =
       typeof window !== "undefined"
         ? (process.env.NEXT_PUBLIC_WS_URL ??
-            `ws://${window.location.host}/api/ws/vault`)
+          `ws://${window.location.host}/api/ws/vault`)
         : null;
 
     if (!wsUrl) return;
@@ -349,7 +348,8 @@ export default function VaultDashboard({
 
   // Disable all shortcuts while any modal (including the help dialog) is open
   // or when disabled in user preferences.
-  const shortcutsDisabled = !shortcutsEnabledByPref || helpOpen || shortcutModal !== null;
+  const shortcutsDisabled =
+    !shortcutsEnabledByPref || helpOpen || shortcutModal !== null;
   useKeyboardShortcuts(shortcuts, { disabled: shortcutsDisabled });
 
   const fmtNumber = (value: string) => {
@@ -465,6 +465,8 @@ export default function VaultDashboard({
             <StatCard
               testId="price-per-share"
               label="Your Shares"
+              rawValue={parseFloat(stats!.userShares)}
+              decimals={4}
               value={fmtNumber(stats!.userShares)}
               sub={`@ ${stats!.pricePerShare} / share`}
             />

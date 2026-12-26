@@ -10,7 +10,8 @@ interface DepositButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 const stateConfig: Record<ButtonTxState, { label: string; classes: string }> = {
   idle: {
     label: "",
-    classes: "bg-indigo-600 hover:bg-indigo-700 text-white dark:bg-indigo-500 dark:hover:bg-indigo-600",
+    classes:
+      "bg-indigo-600 hover:bg-indigo-700 text-white dark:bg-indigo-500 dark:hover:bg-indigo-600",
   },
   pending: {
     label: "Processing…",
@@ -40,7 +41,9 @@ export default function DepositButton({
       {...props}
       disabled={isDisabled}
       aria-busy={isPending}
-      aria-label={config.label || (typeof children === "string" ? children : "Deposit")}
+      aria-label={
+        config.label || (typeof children === "string" ? children : "Deposit")
+      }
       className={`
         inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5
         text-sm font-semibold transition-all duration-200

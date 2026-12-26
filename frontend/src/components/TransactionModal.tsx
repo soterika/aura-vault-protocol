@@ -47,12 +47,12 @@ interface Props {
   sharePrice?:          string;
   sharePriceUpdatedAt?: number;
   /** Issue #262: pre-fill the amount input from a deep-link query param. */
-  initialAmount?:       string;
-  onClose:              (outcome?: "success" | "error") => void;
+  initialAmount?: string;
+  onClose: (outcome?: "success" | "error") => void;
 }
 
 interface GasEstimate {
-  baseFee:     string;
+  baseFee: string;
   priorityFee: string;
   totalGas:    string;
 }
@@ -69,8 +69,11 @@ function Spinner() {
     >
       <circle
         className="opacity-25"
-        cx="12" cy="12" r="10"
-        stroke="currentColor" strokeWidth="4"
+        cx="12"
+        cy="12"
+        r="10"
+        stroke="currentColor"
+        strokeWidth="4"
       />
       <path
         className="opacity-75"
@@ -116,7 +119,7 @@ export default function TransactionModal({
   const titleId       = useRef(`tx-modal-title-${Math.random().toString(36).slice(2)}`);
 
   // ── Touch / swipe-down state ─────────────────────────────────────────────
-  const touchStartY   = useRef<number | null>(null);
+  const touchStartY = useRef<number | null>(null);
   const touchCurrentY = useRef<number | null>(null);
   const SWIPE_THRESHOLD = 80; // px downward to trigger dismiss
 
@@ -124,7 +127,9 @@ export default function TransactionModal({
   useEffect(() => {
     const prev = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    return () => { document.body.style.overflow = prev; };
+    return () => {
+      document.body.style.overflow = prev;
+    };
   }, []);
 
   // ── Close with exit animation ─────────────────────────────────────────────
@@ -155,18 +160,27 @@ export default function TransactionModal({
     if (!sheet) return;
 
     const focusable = sheet.querySelectorAll<HTMLElement>(
-      'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+      'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
     );
     const first = focusable[0];
     const last  = focusable[focusable.length - 1];
 
     const trap = (e: KeyboardEvent) => {
       if (e.key !== "Tab") return;
-      if (focusable.length === 0) { e.preventDefault(); return; }
+      if (focusable.length === 0) {
+        e.preventDefault();
+        return;
+      }
       if (e.shiftKey) {
-        if (document.activeElement === first) { e.preventDefault(); last?.focus(); }
+        if (document.activeElement === first) {
+          e.preventDefault();
+          last?.focus();
+        }
       } else {
-        if (document.activeElement === last)  { e.preventDefault(); first?.focus(); }
+        if (document.activeElement === last) {
+          e.preventDefault();
+          first?.focus();
+        }
       }
     };
 
@@ -176,7 +190,7 @@ export default function TransactionModal({
 
   // ── Swipe handlers ────────────────────────────────────────────────────────
   const handleTouchStart = (e: TouchEvent<HTMLDivElement>) => {
-    touchStartY.current   = e.touches[0]?.clientY ?? null;
+    touchStartY.current = e.touches[0]?.clientY ?? null;
     touchCurrentY.current = touchStartY.current;
   };
 
@@ -214,12 +228,16 @@ export default function TransactionModal({
       });
       const data = res.ok ? await res.json() : {};
       setGasEstimate({
-        baseFee:     data.baseFee     ?? "0.001",
+        baseFee: data.baseFee ?? "0.001",
         priorityFee: data.priorityFee ?? "0.0005",
         totalGas:    data.totalGas    ?? "0.0015",
       });
     } catch {
-      setGasEstimate({ baseFee: "0.001", priorityFee: "0.0005", totalGas: "0.0015" });
+      setGasEstimate({
+        baseFee: "0.001",
+        priorityFee: "0.0005",
+        totalGas: "0.0015",
+      });
     } finally {
       setGasLoading(false);
     }
@@ -308,7 +326,7 @@ export default function TransactionModal({
   // ── Derived values ────────────────────────────────────────────────────────
   const label      = type === "deposit" ? "Deposit" : "Withdraw";
   const balanceNum = parseFloat(balance);
-  const amountNum  = parseFloat(amount) || 0;
+  const amountNum = parseFloat(amount) || 0;
   const totalWithGas = amountNum + parseFloat(gasEstimate?.totalGas ?? "0");
 
   // ── Shared button class — ensures ≥ 44 px touch target (WCAG 2.5.5) ──────
@@ -367,9 +385,11 @@ export default function TransactionModal({
           /* desktop: centred modal shape */
           sm:rounded-2xl sm:max-w-md sm:max-h-[90vh] sm:mx-4
           /* entry / exit animations */
-          ${closing
-            ? "animate-sheet-out sm:animate-fade-out"
-            : "animate-sheet-in  sm:animate-modal-content"}
+          ${
+            closing
+              ? "animate-sheet-out sm:animate-fade-out"
+              : "animate-sheet-in  sm:animate-modal-content"
+          }
         `}
       >
         {/* ── Drag handle (mobile only) ── */}
@@ -418,7 +438,6 @@ export default function TransactionModal({
 
         {/* ── Scrollable body ── */}
         <div className="flex-1 overflow-y-auto overscroll-contain px-5 pb-6">
-
           {/* ──────────── Step 1: Amount Input ──────────── */}
           {step === 1 && (
             <div data-cy="modal-step-1" className="flex flex-col gap-4">
@@ -433,7 +452,10 @@ export default function TransactionModal({
               {type === "withdraw" && (
                 <AddressPickerInput
                   value={recipient}
-                  onChange={(addr) => { setRecipient(addr); setRecipientErr(null); }}
+                  onChange={(addr) => {
+                    setRecipient(addr);
+                    setRecipientErr(null);
+                  }}
                   label="Recipient address"
                   error={recipientErr}
                 />
@@ -521,7 +543,10 @@ export default function TransactionModal({
               <dl className="flex flex-col gap-3 rounded-xl bg-zinc-50 p-4 dark:bg-zinc-800">
                 <div className="flex justify-between text-sm">
                   <dt className="text-zinc-500">Amount</dt>
-                  <dd data-cy="modal-review-amount" className="font-mono font-semibold">
+                  <dd
+                    data-cy="modal-review-amount"
+                    className="font-mono font-semibold"
+                  >
                     {amount}
                   </dd>
                 </div>
@@ -549,7 +574,9 @@ export default function TransactionModal({
                       </dd>
                     </div>
                     <div className="flex justify-between border-t border-zinc-200 pt-3 text-sm font-semibold dark:border-zinc-700">
-                      <dt className="text-zinc-600 dark:text-zinc-300">Total Gas</dt>
+                      <dt className="text-zinc-600 dark:text-zinc-300">
+                        Total Gas
+                      </dt>
                       <dd data-cy="modal-gas-estimate" className="font-mono">
                         {gasEstimate?.totalGas ?? "0.0015"} XLM
                       </dd>
@@ -558,7 +585,9 @@ export default function TransactionModal({
                 )}
 
                 <div className="flex justify-between border-t border-zinc-200 pt-3 text-base font-bold dark:border-zinc-700">
-                  <dt className="text-zinc-900 dark:text-zinc-100">Total (with gas)</dt>
+                  <dt className="text-zinc-900 dark:text-zinc-100">
+                    Total (with gas)
+                  </dt>
                   <dd
                     data-cy="modal-total"
                     className={`font-mono ${
@@ -617,7 +646,10 @@ export default function TransactionModal({
               )}
 
               {status === "success" && (
-                <div data-cy="modal-success" className="flex flex-col items-center gap-4 w-full">
+                <div
+                  data-cy="modal-success"
+                  className="flex flex-col items-center gap-4 w-full"
+                >
                   <CheckCircle
                     size={52}
                     className="text-emerald-600 dark:text-emerald-400"
@@ -630,7 +662,7 @@ export default function TransactionModal({
                     Tx:{" "}
                     <ExplorerMenu type="tx" value={txHash} />
                     <span data-cy="modal-tx-hash" className="font-mono">
-                      {txHash.slice(0, 16)}…
+                      {txHash && <ExplorerMenu type="tx" value={txHash} />}
                     </span>
                   </p>
                   <button
@@ -644,7 +676,10 @@ export default function TransactionModal({
               )}
 
               {status === "error" && (
-                <div data-cy="modal-error" className="flex flex-col items-center gap-4 w-full">
+                <div
+                  data-cy="modal-error"
+                  className="flex flex-col items-center gap-4 w-full"
+                >
                   <XCircle
                     size={52}
                     className="text-red-600 dark:text-red-400"
@@ -674,9 +709,10 @@ export default function TransactionModal({
               )}
             </div>
           )}
-
-        </div>{/* end scrollable body */}
-      </div>{/* end sheet/modal */}
-    </div>   /* end backdrop */
+        </div>
+        {/* end scrollable body */}
+      </div>
+      {/* end sheet/modal */}
+    </div> /* end backdrop */
   );
 }

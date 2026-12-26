@@ -48,7 +48,6 @@ export default function VaultActions({
 
   const { markComplete } = useOnboarding();
 
-  // Fetch live balance
   useEffect(() => {
     fetch(`${process.env.NEXT_PUBLIC_API_URL ?? ""}/api/vault/balance_of?address=mock`)
       .then((r) => (r.ok ? r.json() : null))
@@ -157,7 +156,7 @@ export default function VaultActions({
         </span>
       </p>
 
-      {/* Deposit tab */}
+      {/* Deposit tab — uses animated DepositButton */}
       {tab === "deposit" && (
         <DepositButton
           disabled={isPaused}
