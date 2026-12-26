@@ -34,8 +34,8 @@ if (SENTRY_DSN) {
     // Strip any breadcrumb or event data that may contain private keys,
     // seed phrases, or other sensitive wallet information.
     beforeSend(event) {
-      if (event.breadcrumbs?.values) {
-        event.breadcrumbs.values = event.breadcrumbs.values.map((crumb) => {
+      if (event.breadcrumbs) {
+        event.breadcrumbs = event.breadcrumbs.map((crumb) => {
           if (crumb.data) {
             crumb.data = scrubSensitiveData(crumb.data);
           }
