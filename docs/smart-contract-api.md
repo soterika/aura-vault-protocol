@@ -35,7 +35,8 @@ All token amounts are expressed in **stroops** (the smallest indivisible unit). 
     - [proposal_status](#186-proposal_status)
 19. [Events Reference](#19-events-reference)
 20. [Storage Layout](#20-storage-layout)
-21. [Additional Public Methods and ABI Status](#21-additional-public-methods-and-abi-status)
+21. [Reentrancy Protection](#21-reentrancy-protection-defence-in-depth)
+22. [Additional Public Methods and ABI Status](#22-additional-public-methods-and-abi-status)
 
 ---
 
@@ -58,12 +59,12 @@ All mutating functions return `Result<_, VaultError>`. The following error codes
 | 11 | `VaultPaused` | Mutating operation called while the vault is paused |
 | 12 | `BalanceMismatch` | Flash loan guard: actual token balance ≠ `total_deposited` |
 | 13 | `TimelockNotExpired` | Governance timelock has not elapsed |
-| 14 | `NotApproved` | Proposal has not reached required signature threshold |
+| 14 | `NotApproved` | Proposal has not reached required signature threshold, or address not on KYC allowlist |
 | 15 | `AlreadyVoted` | Signer already voted on this proposal |
 | 16 | `TvlCapExceeded` | Deposit would exceed the configured TVL cap |
 | 17 | `YieldTooSmall` | Yield rounds to zero per share — accumulate more before distributing |
 | 18 | `DistributionAccuracyError` | Rounding error exceeds 0.01% accuracy threshold |
-| 19 | `HarvestCooldown` | Harvest attempted before the cooldown period has elapsed |
+| 19 | `InvalidNonce` | Supplied nonce does not match per-address replay-protection counter |
 | 20 | `WithdrawalQueued` | Withdrawal queued; call `claim_queued_withdrawal` after unbonding |
 | 21 | `QueueEntryNotFound` | Queue entry does not exist or was already claimed |
 | 22 | `QueueUnbondingPending` | Queue entry is still within the unbonding period |
@@ -74,14 +75,27 @@ All mutating functions return `Result<_, VaultError>`. The following error codes
 | 27 | `OraclePriceStale` | Oracle price is older than the configured `max_age_secs` |
 | 28 | `NotWhitelisted` | Deposit attempted by an address not on the whitelist |
 | 29 | `BelowMinDeposit` | Deposit amount is below the configured minimum |
-| 30 | `OracleUnavailable` | Oracle unavailable; `total_assets_usd` returned fallback value 0 |
-| 31 | `CircuitBreakerTripped` | Share price moved more than the configured limit; vault auto-paused |
+| 30 | `Reentrancy` | Reentrant call detected and blocked by the reentrancy guard |
+| 31 | `NoPendingAdmin` | No admin transfer is currently pending |
+| 32 | `PendingAdminExpired` | Pending admin transfer expired before acceptance |
+| 33 | `Unauthorized` | Caller does not hold the required role |
+| 34 | `CircuitBreakerTripped` | Share price moved more than the configured limit |
+| 35 | `NotASigner` | Caller is not a registered governance signer |
+| 36 | `OperationNotFound` | Multi-sig operation does not exist |
+| 37 | `OperationAlreadyExecuted` | Multi-sig operation was already executed |
+| 38 | `OperationExpired` | Multi-sig operation expired before execution |
+| 39 | `OperationAlreadySigned` | Signer already signed this operation |
+| 40 | `ThresholdNotMet` | Operation signature threshold has not been met |
+| 41 | `InvalidThreshold` | Provided signer threshold is invalid for the current signer set |
+| 42 | `DexSlippageExceeded` | DEX swap output is below the required minimum |
+| 43 | `DexNotConfigured` | No DEX router has been configured by the admin |
+| 44 | `WithdrawalLimitExceeded` | Withdrawal exceeds the per-ledger rate limit |
 
 ---
 
 ## 2. initialize
 
-One-time setup. Stores the admin address, underlying token address, initial version metadata, and governance signers. Reverts if called more than once.
+One-time setup. Stores the admin address, underlying token address, initial version metadata, governance signers, and share decimal precision. Reverts if called more than once.
 
 ### Signature
 
@@ -91,6 +105,7 @@ fn initialize(
     admin: Address,
     underlying_token: Address,
     signers: Vec<Address>,
+    decimals: u32,
 ) -> Result<(), VaultError>
 ```
 
@@ -101,6 +116,7 @@ fn initialize(
 | `admin` | `Address` | The privileged account that can pause, set fees, upgrade, and manage the vault |
 | `underlying_token` | `Address` | The SEP-41-compatible token contract address that the vault holds |
 | `signers` | `Vec<Address>` | List of multi-sig governance signers; 3-of-N approval required for governance proposals |
+| `decimals` | `u32` | Number of decimal places for vault shares (pass `0` to default to `7`) |
 
 ### Returns
 
@@ -114,7 +130,8 @@ fn initialize(
 
 ### Side effects
 
-- Sets `admin`, `underlying_token`, `total_shares = 0`, `total_deposited = 0`, `version = 1`, `layout_version = 1`
+- Sets `admin`, `underlying_token`, `total_shares = 0`, `total_deposited = 0`, `version = 1`, `layout_version = 1`, `decimals`
+- Grants `ROLE_ADMIN` to `admin`
 - Initializes governance signer list
 - Bumps instance TTL (30-day lifetime)
 
@@ -128,14 +145,15 @@ stellar contract invoke \
   -- initialize \
   --admin GADMIN_ADDRESS \
   --underlying_token GTOKEN_ADDRESS \
-  --signers '["GSIGNER1","GSIGNER2","GSIGNER3"]'
+  --signers '["GSIGNER1","GSIGNER2","GSIGNER3"]' \
+  --decimals 7
 ```
 
 ---
 
 ## 3. deposit
 
-Transfer underlying tokens into the vault and receive vault shares proportional to the deposit. Requires caller authorization.
+Transfer underlying tokens into the vault and receive vault shares proportional to the deposit. Requires caller authorization and a valid per-address replay-protection nonce.
 
 ### Signature
 
@@ -144,6 +162,7 @@ fn deposit(
     env: Env,
     caller: Address,
     amount: i128,
+    nonce: u64,
 ) -> Result<i128, VaultError>
 ```
 
@@ -153,10 +172,11 @@ fn deposit(
 |---|---|---|
 | `caller` | `Address` | The depositing account; must authorize this transaction |
 | `amount` | `i128` | Amount of underlying tokens to deposit, in stroops (must be > 0) |
+| `nonce` | `u64` | Per-address replay-protection counter. Must equal `get_nonce(caller)`. Incremented on success. |
 
 ### Returns
 
-`Ok(new_shares)` — the number of vault shares minted to the caller, in the same unit as the underlying token stroops.
+`Ok(new_shares)` — the number of vault shares minted to the caller.
 
 ### Share formula
 
@@ -168,6 +188,18 @@ new_shares = amount
 new_shares = floor(amount × total_shares / total_assets)
 ```
 
+### Getting the nonce
+
+Before calling `deposit`, fetch the current nonce for your address:
+
+```bash
+stellar contract invoke \
+  --id CONTRACT_ID \
+  --network testnet \
+  -- get_nonce \
+  --address GDEPOSITOR_ADDRESS
+```
+
 ### Errors
 
 | Error | Condition |
@@ -177,12 +209,17 @@ new_shares = floor(amount × total_shares / total_assets)
 | `VaultPaused` | Vault is paused |
 | `BalanceMismatch` | Flash loan guard triggered |
 | `MathOverflow` | Arithmetic overflow in share computation |
+| `InvalidNonce` | `nonce` does not match `get_nonce(caller)` |
+| `BelowMinDeposit` | Amount is below the configured minimum deposit |
+| `TvlCapExceeded` | Deposit would push total assets above the TVL cap |
+| `NotWhitelisted` | Caller is not on the deposit whitelist (when whitelist mode is enabled) |
+| `NotApproved` | Caller is not on the KYC allowlist (when allowlist mode is enabled) |
 
 ### Events emitted
 
 ```
 topics: ("deposit", caller: Address, amount: i128)
-data:   (new_shares: i128, new_total_shares: i128, new_total_deposited: i128)
+data:   (new_shares: i128, new_total_shares: i128, new_total_deposited: i128, share_price: i128, timestamp: u64)
 ```
 
 ### Example
@@ -194,10 +231,11 @@ stellar contract invoke \
   --network testnet \
   -- deposit \
   --caller GDEPOSITOR_ADDRESS \
-  --amount 1000000000
+  --amount 1000000000 \
+  --nonce 0
 ```
 
-The above deposits 100 tokens (1,000,000,000 stroops for a 7-decimal token).
+The above deposits 100 tokens (1,000,000,000 stroops for a 7-decimal token) using nonce `0` (first deposit for this address).
 
 ---
 
@@ -224,7 +262,7 @@ fn withdraw(
 
 ### Returns
 
-`Ok(redeem_amount)` — the number of underlying token stroops transferred to the caller.
+`Ok(redeem_amount)` — the number of underlying token stroops transferred to the caller on the instant path. Returns `Err(WithdrawalQueued)` and an entry ID when the amount meets the queue threshold.
 
 ### Redeem formula
 
@@ -243,12 +281,14 @@ redeem_amount = floor(shares × total_assets / total_shares)
 | `InsufficientShares` | `shares > caller's balance` |
 | `InsufficientUnderlying` | Vault balance cannot cover `redeem_amount` |
 | `MathOverflow` | Arithmetic overflow in redemption computation |
+| `WithdrawalQueued` | Redemption meets the queue threshold; call `claim_queued_withdrawal` after unbonding |
+| `WithdrawalLimitExceeded` | Withdrawal exceeds the per-ledger rate limit |
 
 ### Events emitted
 
 ```
 topics: ("withdraw", caller: Address, shares: i128)
-data:   (redeem_amount: i128, new_total_shares: i128, new_total_deposited: i128)
+data:   (redeem_amount: i128, new_total_shares: i128, new_total_deposited: i128, share_price: i128, timestamp: u64)
 ```
 
 ### Example
@@ -1197,10 +1237,12 @@ stellar contract invoke \
 
 The following table lists all events emitted by the contract with their topics and data payloads.
 
+> **5-tuple deposit/withdraw data:** Both `deposit` and `withdraw` events carry a **5-element** data tuple including `share_price` and `timestamp` in addition to the three accounting fields. Indexers must decode five values from the data payload.
+
 | Event name | Emitted by | Topics | Data |
 |---|---|---|---|
-| `deposit` | `deposit` | `("deposit", caller, amount)` | `(new_shares, new_total_shares, new_total_deposited)` |
-| `withdraw` | `withdraw` | `("withdraw", caller, shares)` | `(redeem_amount, new_total_shares, new_total_deposited)` |
+| `deposit` | `deposit`, `deposit_with_swap`, `batch_deposit` | `("deposit", caller, amount)` | `(new_shares, new_total_shares, new_total_deposited, share_price, timestamp)` |
+| `withdraw` | `withdraw`, `batch_withdraw` | `("withdraw", caller, shares)` | `(redeem_amount, new_total_shares, new_total_deposited, share_price, timestamp)` |
 | `harvest` | `harvest` | `("harvest", caller, yield_amount)` | `(yield_net, fee_amount, new_total_assets)` |
 | `harvest_token` | `harvest_token` | `("harvest_token", caller, alt_token)` | `(yield_amount, net_underlying, fee_amount)` |
 | `yield_token_registered` | `register_yield_token` | `("yield_token_registered",)` | `(alt_token,)` |
@@ -1209,6 +1251,16 @@ The following table lists all events emitted by the contract with their topics a
 | `fees_withdrawn` | `withdraw_fees` | `("fees_withdrawn", admin)` | `(fees, treasury)` |
 | `upgrade` | `upgrade` | `("upgrade", admin)` | `(old_version, new_version)` |
 | `suspicious` | `deposit`/`withdraw`/`harvest` | `("suspicious",)` | `("balance_mismatch", actual_balance, tracked_deposited)` |
+| `share_price_snapshot` | `harvest` | `("share_price_snapshot", caller)` | `(share_price, total_assets, total_shares, timestamp)` |
+| `fee_collected` | `harvest`, `harvest_token` | `("fee_collected", admin)` | `(fee_amount, treasury)` |
+| `emergency_withdrawal` | `emergency_withdraw` | `("emergency_withdrawal", caller)` | `(shares_burned, tokens_out, timestamp)` |
+| `withdraw_queued` | `withdraw` | `("withdraw_queued", caller)` | `(entry_id, shares, claimable_after)` |
+| `withdrawal_claimed` | `claim_queued_withdrawal` | `("withdrawal_claimed", caller)` | `(entry_id, tokens_out)` |
+| `deposit_with_swap` | `deposit_with_swap` (swap module) | `("deposit_with_swap", caller, token_in)` | `(amount_in, actual_out, shares, input_price, output_price)` |
+| `batch_deposit_completed` | `batch_deposit` | `("batch_deposit_completed", caller)` | `(total_amount, recipient_count)` |
+| `batch_withdraw` | `batch_withdraw` (batch module) | `("batch_withdraw", caller)` | `(shares_vec, redeemed_vec, total_burned, total_redeemed, new_total_shares, new_total_assets)` |
+| `vault_deployed` | `AuraFactory::deploy_vault` | `("vault_deployed",)` | `(caller, vault, underlying_token)` |
+| `migrated` | `VaultMigrator::migrate` | `("migrated", user)` | `(user_shares_burned, underlying_out, new_shares_minted, old_vault, new_vault)` |
 
 Topics are indexed on-chain for efficient filtering by event name, caller, or amount. Data fields are contextual payloads included in the event body.
 
@@ -1259,12 +1311,53 @@ The reentrancy guard adds approximately:
 
 *Issues: [#345](https://github.com/soterika/aura-vault-protocol/issues/345), [#347](https://github.com/soterika/aura-vault-protocol/issues/347), [#385](https://github.com/soterika/aura-vault-protocol/issues/385)*
 
-## 21. Additional Public Methods and ABI Status
+---
+
+## 22. Additional Public Methods and ABI Status
 
 The current Rust contract exports the following methods in addition to the
 core methods above. `aura-vault/src/lib.rs` is the ABI source of truth.
 
-| Signature | Return type | Purpose / principal failure condition |
+### Swap entrypoints
+
+| Signature | Return type | Purpose |
+|---|---|---|
+| `deposit_with_swap(Env, Address, Address, i128, i128)` | `Result<i128, VaultError>` | Swap an arbitrary SEP-41 token through the configured DEX router and deposit the resulting underlying in one atomic operation. Parameters: `caller`, `input_token`, `input_amount`, `min_shares`. |
+| `set_dex_router(Env, Address, Address)` | `Result<(), VaultError>` | Admin sets the DEX router contract address used by `deposit_with_swap`. |
+
+### SEP-41 share token entrypoints
+
+| Signature | Return type | Purpose |
+|---|---|---|
+| `transfer(Env, Address, Address, i128)` | `Result<(), VaultError>` | Transfer vault shares from `from` to `to`; settles accrued yield before moving ownership. |
+| `approve(Env, Address, Address, i128, u32)` | `Result<(), VaultError>` | Approve a spender to transfer shares on behalf of the caller. |
+| `allowance(Env, Address, Address)` | `i128` | Return the approved share allowance for `(owner, spender)`. |
+| `transfer_from(Env, Address, Address, Address, i128)` | `Result<(), VaultError>` | Transfer shares using a previously approved allowance. |
+
+### Batch entrypoints
+
+| Signature | Return type | Purpose |
+|---|---|---|
+| `batch_deposit(Env, Address, Vec<(Address, i128)>)` | `Result<Vec<i128>, VaultError>` | Deposit tokens on behalf of up to 50 recipients in a single transaction. Caller transfers the total sum; shares are minted per recipient. Emits a per-recipient `deposit` event and a summary `batch_deposit_completed` event. |
+| `batch_withdraw(Env, Address, Vec<i128>)` | `Result<Vec<i128>, VaultError>` | Burn multiple share amounts for a single caller in one call (batch module). Max 20 entries per call. |
+
+### Emergency withdrawal entrypoint
+
+| Signature | Return type | Purpose |
+|---|---|---|
+| `emergency_withdraw(Env, Address)` | `Result<i128, VaultError>` | Allows a depositor to withdraw all their shares during an emergency pause, bypassing normal queue logic. Only available when the vault is paused. |
+
+### Strategy harvest entrypoints
+
+| Signature | Return type | Purpose |
+|---|---|---|
+| `strategy_harvest(Env, Address)` | `Result<i128, VaultError>` | Trigger a harvest from the configured yield strategy contract (e.g., lending protocol). Returns net yield credited to the vault. Keeper-permissioned. |
+| `set_strategy(Env, Address, Address)` | `Result<(), VaultError>` | Admin sets the external yield strategy contract address. |
+| `get_strategy(Env)` | `Option<Address>` | Return the configured strategy address, or `None`. |
+
+### Withdrawal queue and fee configuration
+
+| Signature | Return type | Purpose |
 |---|---|---|
 | `set_withdrawal_queue_threshold(Env, Address, i128)` | `Result<(), VaultError>` | Admin configures the minimum queued withdrawal amount. |
 | `set_withdrawal_unbonding_secs(Env, Address, u64)` | `Result<(), VaultError>` | Admin configures queue unbonding duration. |
@@ -1272,40 +1365,120 @@ core methods above. `aura-vault/src/lib.rs` is the ABI source of truth.
 | `get_withdrawal_queue_threshold(Env)` / `get_withdrawal_unbonding_secs(Env)` / `get_withdrawal_fee_bps(Env)` | `i128` / `u64` / `u32` | Read withdrawal queue and fee configuration. |
 | `claim_queued_withdrawal(Env, Address, u64)` | `Result<i128, VaultError>` | Claim a mature queued withdrawal; fails if missing or still unbonding. |
 | `get_withdrawal_entry(Env, u64)` | `Option<WithdrawalEntry>` | Read a queued withdrawal entry. |
-| `register_yield_token(Env, Address)` | `Result<(), VaultError>` | Admin registers an alternative yield token. |
+
+### Yield distribution
+
+| Signature | Return type | Purpose |
+|---|---|---|
 | `distribute_yield(Env, Address, i128)` / `collect_yield(Env, Address, i128)` | `Result<(), VaultError>` | Distribute underlying yield; `collect_yield` is an alias. |
 | `distribute_yield_token(Env, Address, Address, i128, i128)` | `Result<(), VaultError>` | Distribute a whitelisted alternative token against an underlying value. |
 | `preview_distribution(Env, i128)` | `Result<(i128, i128, i128, bool), VaultError>` | Preview net yield, fee, per-share increment, and representability. |
 | `collect_pending_yield(Env, Address)` / `pending_yield(Env, Address)` | `Result<i128, VaultError>` / `i128` | Collect or read a user's accrued yield. |
 | `distribution_epoch(Env)` | `u64` | Read the distribution counter. |
+
+### Admin transfer (two-step)
+
+| Signature | Return type | Purpose |
+|---|---|---|
 | `pending_admin(Env)` / `propose_admin(Env, Address, Address)` / `accept_admin(Env, Address)` / `cancel_admin(Env, Address)` | `Option<Address>` / `Result<(), VaultError>` | Inspect and execute two-step admin transfer. |
+
+### Role-based access control
+
+| Signature | Return type | Purpose |
+|---|---|---|
 | `get_roles(Env, Address)` / `has_role_query(Env, Address, u32)` | `u32` / `bool` | Read an address's roles. |
 | `grant_role(Env, Address, u32, Address)` / `revoke_role(Env, Address, u32, Address)` | `Result<(), VaultError>` | Admin changes an address's role mask. |
+
+### TVL and harvest configuration
+
+| Signature | Return type | Purpose |
+|---|---|---|
 | `set_tvl_cap(Env, Address, i128)` / `get_tvl_cap(Env)` | `Result<(), VaultError>` / `i128` | Configure/read the TVL cap; zero disables the cap. |
 | `set_harvest_cooldown(Env, Address, u64)` / `reset_harvest_cooldown(Env, Address)` / `last_harvest_time(Env)` | `Result<(), VaultError>` / `u64` | Configure and inspect harvest cooldown state. |
 | `set_yield_vesting_period(Env, Address, u32)` / `get_yield_vesting_period(Env)` | `Result<(), VaultError>` / `u32` | Configure/read linear yield vesting in ledgers; default is 120,960 (seven days). |
 | `set_price_movement_limit(Env, Address, u32)` / `get_price_movement_limit(Env)` | `Result<(), VaultError>` / `u32` | Configure/read the share-price circuit breaker. |
+
+### Whitelist and deposit controls
+
+| Signature | Return type | Purpose |
+|---|---|---|
 | `enable_whitelist(Env, Address)` / `disable_whitelist(Env, Address)` | `Result<(), VaultError>` | Toggle whitelist-only deposits. |
 | `add_to_whitelist(Env, Address, Address)` / `remove_from_whitelist(Env, Address, Address)` / `is_whitelisted(Env, Address)` | `Result<(), VaultError>` / `bool` | Manage and read depositor whitelist status. |
 | `set_min_deposit(Env, Address, i128)` / `min_deposit(Env)` | `Result<(), VaultError>` / `i128` | Configure/read the minimum deposit. |
+| `get_nonce(Env, Address)` | `u64` | Read the current replay-protection nonce for an address. Must be passed as `nonce` in `deposit`. |
+
+### Metadata and utilities
+
+| Signature | Return type | Purpose |
+|---|---|---|
 | `name(Env)` / `symbol(Env)` / `version(Env)` / `decimals(Env)` | `Option<String>` / `u32` | Read share metadata and contract version. |
 | `get_vault_error_message(Env, u32)` | `Option<String>` | Return a human-readable message for a known error code. |
 
-### Requested names absent from the current Soroban ABI
+---
 
-The Rust contract does **not** currently export `set_fee_bps`,
-`set_withdrawal_fee_bps`, share `transfer`/`approve`/`transfer_from`/
-`allowance`, `set_deposit_cap`/`get_deposit_cap`, keeper-statistics methods,
-`deposit_with_swap`, or `set_dex_router`. The available methods are
-`set_fees`, `set_withdrawal_fee`, `set_tvl_cap`/`get_tvl_cap`, and the yield
-token methods listed above. Planned Solidity APIs must not be treated as part
-of the Soroban ABI.
+## Method and Event Parity Checklist
 
-`harvest` and `harvest_token` retain tracked accounting for the balance invariant while
-`total_assets` exposes only vested yield. The vault vests each harvest linearly
-over the configured ledger period. A later harvest restarts the remaining
-unvested balance together with the new yield, so integrations should expect a
-more conservative vesting schedule after frequent harvests. Deposits and
-withdrawals price shares using the vested asset value. The separate
-[`yield-smoothing.md`](./yield-smoothing.md) document describes a Solidity
-design and is not the Soroban ABI specification.
+The following table cross-references each exported entry point and event against the source files. All items verified against `aura-vault/src/lib.rs`, `aura-vault/src/batch.rs`, `aura-vault/src/swap.rs`, `aura-factory/src/lib.rs`, and `aura-migration/src/lib.rs`.
+
+### Methods
+
+| Method | Source file | Documented section |
+|---|---|---|
+| `initialize` | `lib.rs` | §2 |
+| `deposit` | `lib.rs` | §3 |
+| `withdraw` | `lib.rs` | §4 |
+| `harvest` | `lib.rs` | §5 |
+| `harvest_token` | `lib.rs` | §6 |
+| `register_yield_token` | `lib.rs` | §7 |
+| `pause` / `unpause` / `is_paused` | `lib.rs` | §8–10 |
+| `set_fees` / `set_treasury` / `withdraw_fees` / `total_fees_collected` | `lib.rs` | §11–14 |
+| `total_assets` / `preview_deposit` / `preview_withdraw` / `convert_to_shares` / `convert_to_assets` / `max_deposit` / `max_withdraw` | `lib.rs` | §15–15.1 |
+| `balance_of` / `decimals` | `lib.rs` | §16–16.1 |
+| `upgrade` | `lib.rs` | §17 |
+| `propose_update_admin` / `propose_update_token` / `propose_parameter_update` / `vote` / `execute` / `proposal_status` | `lib.rs` | §18 |
+| `deposit_with_swap` (lib) | `lib.rs` | §22 — Swap entrypoints |
+| `deposit_with_swap` (swap module) | `swap.rs` | §22 — Swap entrypoints |
+| `set_dex_router` | `lib.rs` | §22 — Swap entrypoints |
+| `transfer` / `approve` / `allowance` / `transfer_from` | `lib.rs` | §22 — SEP-41 share token |
+| `batch_deposit` | `lib.rs` | §22 — Batch entrypoints |
+| `batch_deposit` (batch module) | `batch.rs` | §22 — Batch entrypoints |
+| `batch_withdraw` (batch module) | `batch.rs` | §22 — Batch entrypoints |
+| `emergency_withdraw` | `lib.rs` | §22 — Emergency withdrawal |
+| `strategy_harvest` / `set_strategy` / `get_strategy` | `lib.rs` | §22 — Strategy harvest |
+| `claim_queued_withdrawal` / withdrawal queue setters/getters | `lib.rs` | §22 — Withdrawal queue |
+| `distribute_yield` / `distribute_yield_token` / `collect_pending_yield` / `pending_yield` / `preview_distribution` | `lib.rs` | §22 — Yield distribution |
+| `propose_admin` / `accept_admin` / `cancel_admin` / `pending_admin` | `lib.rs` | §22 — Admin transfer |
+| `grant_role` / `revoke_role` / `get_roles` / `has_role_query` | `lib.rs` | §22 — RBAC |
+| `set_tvl_cap` / `get_tvl_cap` | `lib.rs` | §22 — TVL and harvest |
+| `set_harvest_cooldown` / `reset_harvest_cooldown` / `last_harvest_time` | `lib.rs` | §22 — TVL and harvest |
+| `set_yield_vesting_period` / `get_yield_vesting_period` | `lib.rs` | §22 — TVL and harvest |
+| `set_price_movement_limit` / `get_price_movement_limit` | `lib.rs` | §22 — TVL and harvest |
+| `enable_whitelist` / `disable_whitelist` / `add_to_whitelist` / `remove_from_whitelist` / `is_whitelisted` | `lib.rs` | §22 — Whitelist |
+| `set_min_deposit` / `min_deposit` / `get_nonce` | `lib.rs` | §22 — Deposit controls |
+| `name` / `symbol` / `version` / `decimals` / `get_vault_error_message` | `lib.rs` | §22 — Metadata |
+| `AuraFactory::initialize` / `whitelist_token` / `set_deployment_fee` / `deploy_vault` / `list_vaults` / `vault_count` / `get_deployment_fee` / `is_token_whitelisted` | `aura-factory/src/lib.rs` | §22 — vault_deployed event |
+| `VaultMigrator::initialize` / `migrate` / `is_expired` / `expiry_timestamp` / `old_vault` / `new_vault` | `aura-migration/src/lib.rs` | §22 — migrated event |
+
+### Events
+
+| Event | Source file | Documented in §19 |
+|---|---|---|
+| `deposit` | `lib.rs` | ✓ |
+| `withdraw` | `lib.rs` | ✓ |
+| `harvest` | `lib.rs` | ✓ |
+| `harvest_token` | `lib.rs` | ✓ |
+| `yield_token_registered` | `lib.rs` | ✓ |
+| `paused` / `unpaused` | `lib.rs` | ✓ |
+| `fees_withdrawn` | `lib.rs` | ✓ |
+| `upgrade` | `lib.rs` | ✓ |
+| `suspicious` | `lib.rs` | ✓ |
+| `share_price_snapshot` | `lib.rs` | ✓ |
+| `fee_collected` | `lib.rs` | ✓ |
+| `emergency_withdrawal` | `lib.rs` | ✓ |
+| `withdraw_queued` | `lib.rs` | ✓ |
+| `withdrawal_claimed` | `lib.rs` | ✓ |
+| `deposit_with_swap` | `swap.rs` | ✓ |
+| `batch_deposit_completed` | `lib.rs` | ✓ |
+| `batch_withdraw` | `batch.rs` | ✓ |
+| `vault_deployed` | `aura-factory/src/lib.rs` | ✓ |
+| `migrated` | `aura-migration/src/lib.rs` | ✓ |

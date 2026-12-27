@@ -84,9 +84,15 @@ Load an existing secret seed with `Keypair::from_secret(&secret_seed)` where
 or secret manager. Never use a testnet faucet or a generated throwaway key for
 a production deposit.
 
+`deposit` requires a per-address replay-protection nonce. Before building the
+transaction, fetch the current nonce with a read-only simulation of
+`get_nonce(caller)` and pass the returned `u64` as the third argument. The
+contract increments the nonce atomically on each successful deposit, so a stale
+nonce will return `InvalidNonce` (code 19).
+
 Build the contract invocation with `Contracts::new(VAULT_ID)?.call("deposit",
-Some(vec![caller.to_sc_val()?, ScVal::I128(amount.into())]))`, add it to a
-transaction from the funded source account, and then:
+Some(vec![caller.to_sc_val()?, ScVal::I128(amount.into()), ScVal::U64(nonce)]))`,
+add it to a transaction from the funded source account, and then:
 
 1. Call `Server::prepare_transaction` to simulate and attach the required
    Soroban footprint and resource fees.

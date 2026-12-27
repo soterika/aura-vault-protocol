@@ -124,9 +124,9 @@ pub fn deposit_with_swap(
     crate::strategy::deposit(env, &output_client, actual_out)?;
     let new_balance = get_balance(env, caller).checked_add(shares).ok_or(VaultError::MathOverflow)?;
     let new_total_shares = get_total_shares(env).checked_add(shares).ok_or(VaultError::MathOverflow)?;
+    let prior_shares = get_balance(env, caller);
+    crate::settle_user_yield(env, caller, prior_shares)?;
     set_balance(env, caller, new_balance);
-    storage::set_user_checkpoint(env, caller, storage::get_cumulative_yps(env));
-    storage::set_user_pending_yield(env, caller, storage::get_user_pending_yield(env, caller));
     set_total_shares(env, new_total_shares);
     set_total_deposited(env, new_assets);
     storage::bump_persistent(env, caller);

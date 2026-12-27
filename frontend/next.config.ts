@@ -23,6 +23,14 @@ const withBundleAnalyzer = process.env.ANALYZE === "true"
   ? require("@next/bundle-analyzer")({ enabled: true })
   : (config: NextConfig) => config;
 
+let withSentryConfig: (config: NextConfig, options: Record<string, unknown>) => NextConfig;
+try {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  withSentryConfig = require("@sentry/nextjs/config").withSentryConfig;
+} catch {
+  withSentryConfig = (config) => config;
+}
+
 const nextConfig: NextConfig = {
   compress: true,
   images: {
@@ -47,6 +55,34 @@ const nextConfig: NextConfig = {
   // `turbopack` key that Next.js 16 requires.
   turbopack: {
     resolveAlias: { "next-intl/config": "./src/i18n/request.ts" },
+  },
+  webpack(config, { isServer }) {
+    if (!isServer && config.optimization?.splitChunks) {
+      config.optimization.splitChunks = {
+        ...config.optimization.splitChunks,
+        chunks: "all",
+        maxInitialRequests: 25,
+        minSize: 20_000,
+        cacheGroups: {
+          ...(typeof config.optimization.splitChunks === "object"
+            ? config.optimization.splitChunks.cacheGroups
+            : {}),
+          charts: {
+            test: /[\\/]node_modules[\\/](recharts|d3-.*|lightweight-charts)[\\/]/,
+            name: "charts",
+            chunks: "async",
+            priority: 30,
+          },
+          wallet: {
+            test: /[\\/]node_modules[\\/](@stellar|@creit\.tech)[\\/]/,
+            name: "wallet-sdk",
+            chunks: "async",
+            priority: 25,
+          },
+        },
+      };
+    }
+    return config;
   },
 };
 
