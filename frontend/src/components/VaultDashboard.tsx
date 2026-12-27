@@ -52,6 +52,7 @@ function StatCard({
   suffix,
   sub,
   testId,
+  cy,
 }: {
   label: string;
   value: string;
@@ -60,6 +61,7 @@ function StatCard({
   suffix?: string;
   sub?: string;
   testId?: string;
+  cy: string;
 }) {
   const animatedValue = useAnimatedNumber(rawValue ?? 0, { decimals });
   const displayValue =
@@ -68,6 +70,7 @@ function StatCard({
   return (
     <div
       data-testid={testId}
+      data-cy={cy}
       className="flex flex-col gap-1 rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-700 dark:bg-zinc-900"
     >
       <span className="text-xs font-medium uppercase tracking-wide text-zinc-500">
@@ -469,6 +472,8 @@ export default function VaultDashboard({
 
             <StatCard
               testId="price-per-share"
+              cy="stat-shares"
+              rawValue={parseFloat(stats!.userShares)}
               label="Your Shares"
               rawValue={parseFloat(stats!.userShares)}
               decimals={4}

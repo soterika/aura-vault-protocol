@@ -463,7 +463,6 @@ export default function TransactionModal({
                   error={recipientErr}
                 />
               )}
-
               {/*
                * inputmode="decimal"  → numeric keyboard with decimal on iOS/Android
                * type="text"          → avoids browser spinners and step rounding
@@ -544,6 +543,12 @@ export default function TransactionModal({
           {step === 2 && (
             <div data-cy="modal-step-2" className="flex flex-col gap-4">
               <dl className="flex flex-col gap-3 rounded-xl bg-zinc-50 p-4 dark:bg-zinc-800">
+                {type === "withdraw" && (
+                  <div>
+                    <dt>Recipient</dt>
+                    <dd className="break-all font-mono">{recipient.trim()}</dd>
+                  </div>
+                )}
                 <div className="flex justify-between text-sm">
                   <dt className="text-zinc-500">Amount</dt>
                   <dd

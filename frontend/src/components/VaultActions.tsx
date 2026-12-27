@@ -170,14 +170,14 @@ export default function VaultActions({
       )}
 
       {/* Withdraw tab */}
-      {tab === "withdraw" && (
+      {tab !== "deposit" && (
         <button
           disabled={isPaused}
           data-cy="open-withdraw-modal"
           onClick={() => setModal("withdraw")}
           className="w-full rounded-lg bg-zinc-900 py-2.5 text-sm font-semibold text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-black dark:hover:bg-zinc-300"
         >
-          Withdraw
+          {tab === "withdraw" ? "Withdraw" : "Harvest"}
         </button>
       )}
 
