@@ -1,3 +1,5 @@
+// For upgrade compatibility use event_snapshots/upgrade.rs and its versioned
+// fixtures. The legacy debug snapshots below predate the SDK 29 event API.
 /// Event Snapshot Tests for AuraVault
 ///
 /// These tests lock in the exact structure (topics + data) of every event
