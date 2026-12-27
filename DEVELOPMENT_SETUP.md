@@ -165,7 +165,7 @@ npm run dev          # Next.js dev server, port 3000
 
 ```bash
 cd aura-vault
-cargo test                                             # 22 unit + integration tests
+cargo test                                             # unit and integration tests
 cargo build --target wasm32-unknown-unknown --release  # produces aura_vault.wasm
 ```
 
@@ -196,70 +196,63 @@ echo "CONTRACT_ID=$CONTRACT_ID" >> .env.local
 
 ## 5. Running Tests
 
-### Soroban contract tests (Rust)
+### Pick the runner by working directory
 
-```bash
-cd aura-vault
-cargo test                  # 22 deterministic unit + integration tests
-cargo test -- --nocapture   # with log output
-cargo clippy --all-targets  # linting
-```
+Start each row in the directory shown, relative to the checkout. For Node
+suites install dependencies there with `npm ci` first. Use Node 22.12+.
+Initial installs, browser downloads and compiler downloads need network
+access. “None” means the selected example uses local fixtures after setup.
 
-What they cover:
-- First-deposit 1:1 share ratio and subsequent share formula
-- Withdraw round-trips, rounding edge cases
-- Harvest yield injection and non-dilution invariant
-- Overflow and underflow guards
-- Pause / unpause lifecycle
-- Flash-loan balance mismatch guard
-- Upgrade authorization and version increment
-- Storage archival safety
+| Suite | Directory | Prerequisites | Services | Focused command |
+| --- | --- | --- | --- | --- |
+| Soroban vault | `aura-vault` | Rust, Cargo, SDK 29 testutils | None | `cargo test --lib test_error_discriminants_are_stable` |
+| Soroban factory | `aura-factory` | Rust, Cargo, SDK 30 testutils | None | `cargo test --lib test_initialize_sets_admin_and_fee` |
+| Soroban migration | `aura-migration` | Rust, Cargo, SDK 30 testutils | None | `cargo test --lib test_migrate_full_position` |
+| Kani proof | `aura-vault/verification` | Rust, Kani after `cargo kani setup` | None | `cargo kani --harness successful_deposit_never_mints_zero_shares_for_i128_inputs` |
+| Listener Jest | root | Node, ts-jest | None | `npm test -- --runInBand tests/apyCalculator.test.ts -t 'should calculate correct APY with positive yield'` |
+| API Vitest | `backend` | Node | None | `npm test -- src/utils/stellarAddress.test.ts -t 'passes for a valid G-address'` |
+| Next.js Vitest | `frontend` | Node | None | `npm test -- src/tests/portfolioExport.test.ts -t 'includes UTF-8 BOM'` |
+| UI Vitest | `ui` | Node, jsdom | None | `npm test -- src/tests/errors.test.ts -t 'maps VaultError code 3'` |
+| Solidity Mocha | `contracts` | Node, Hardhat, solc 0.8.20 | In-process chain | `npm test -- --grep 'MIN_TOKENS is 5'` |
+| Cypress | root | Node, Cypress binary, cypress-axe | Frontend on 3000 | `npx cypress run --spec cypress/e2e/wallet-connection.cy.ts` |
+| Playwright | root | Node, `npx playwright install chromium` | Frontend on 3000 | `npx playwright test playwright/wallet-not-installed.spec.ts --project=chromium -g 'shows error message when Freighter is absent'` |
+| k6 load scenario | `ui` | k6 with TypeScript support, deployed vault | **External RPC**, testnet defaults | `CONTRACT_ID=YOUR_TEST_CONTRACT npm run test:load:k6` |
 
-### Backend tests (Vitest)
+Root Jest discovers `tests/**/*.test.ts`. Each Vitest script runs once in
+its own package. Hardhat targets `strategy/`. Mobile declares Jest but has
+no checked-in test case yet. A zero-match run is inconclusive. Look for
+the selected name and a nonzero passed count (Cargo `test result: ok`,
+Jest `PASS`, Vitest or Playwright `1 passed`, Mocha `1 passing`).
+Kani should report successful verification.
 
-```bash
-cd backend
-npm test                    # Vitest unit + integration tests
-```
+### Fixtures and cleanup
 
-Tests cover the job queue, webhook delivery, Redis cache, and route handlers.
-
-### UI unit tests (Vitest)
-
-```bash
-cd ui
-npm test                    # component, error-translation, and form tests
-npm run test:a11y            # accessibility (axe-core)
-```
-
-### Frontend tests (Vitest)
-
-```bash
-cd frontend
-npm test
-```
-
-### k6 load tests (requires a deployed contract)
-
-```bash
-CONTRACT_ID=<your-contract-id> k6 run ui/src/tests/load.k6.ts
-```
-
-See [docs/load-test-report.md](docs/load-test-report.md) for thresholds and scenario details.
-
-### End-to-end tests
-
-```bash
-# Cypress
-npx cypress run
-
-# Playwright (cross-browser)
-npx playwright test
-```
+- Rust tests create local test environments. The selected TypeScript cases
+  use in-file inputs and Hardhat deploys to ephemeral state. No seed or
+  teardown is needed. For database-backed integration cases use disposable
+  PostgreSQL and Redis instances, apply the backend migrations, and remove
+  only the test data afterward.
+- Install frontend dependencies separately and run `npm run dev` in
+  `frontend/` in another terminal. Wait for http://localhost:3000 and stop
+  it with Ctrl+C afterward. Playwright also accepts `PLAYWRIGHT_BASE_URL`.
+  Its root configuration discovers `playwright/`, excluding `frontend/e2e/`.
+- The root manifest omits Cypress and the support file imports cypress-axe.
+  Install locally with `npm install --no-save --package-lock=false cypress cypress-axe axe-core`.
+  The spec stubs vault requests and wallet interactions. Cypress selects a
+  whole spec by default. To isolate one case temporarily change the first
+  `it` to `it.only` and undo that edit immediately afterward. Expect
+  `1 passing` with no failures. Playwright starts with Freighter absent.
+  Neither browser example needs a funded wallet.
+- **External services** — run load scenarios only against an approved test
+  target. Set `SOROBAN_RPC_URL` and `HORIZON_URL` explicitly. The k6
+  script uses stub envelopes and can skip work without a contract ID.
+  Check nonzero request counts and passing thresholds. Stop the run and
+  unset overrides afterward. Live signing or deployment requires a funded
+  testnet identity from the setup above. No row requires a private key.
 
 ### CI pipelines
 
-All tests run automatically on every pull request via GitHub Actions:
+Workflow triggers vary by suite.
 
 | Workflow | File | Trigger |
 |----------|------|---------|
@@ -268,7 +261,7 @@ All tests run automatically on every pull request via GitHub Actions:
 | PR checks | `.github/workflows/pr.yml` | PR only |
 | Load tests | `.github/workflows/load-test.yml` | schedule + manual |
 | Security scan | `.github/workflows/security-scan.yml` | push / PR |
-| Cypress E2E | `.github/workflows/cypress.yml` | push |
+| Cypress E2E | `.github/workflows/cypress.yml` | push / PR |
 | Fuzz tests | `.github/workflows/fuzz-test.yml` | schedule |
 
 ---
