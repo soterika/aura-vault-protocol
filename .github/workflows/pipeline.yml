@@ -45,7 +45,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-          targets: wasm32-unknown-unknown
+          targets: wasm32v1-none
 
       - uses: actions/cache@v4
         with:
@@ -72,7 +72,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-unknown-unknown
+          targets: wasm32v1-none
 
       - uses: actions/cache@v4
         with:
@@ -84,7 +84,7 @@ jobs:
           restore-keys: ${{ runner.os }}-cargo-
 
       - name: Build Wasm (required for upgrade tests)
-        run: cargo build --manifest-path aura-vault/Cargo.toml --target wasm32-unknown-unknown --release
+        run: cargo build --manifest-path aura-vault/Cargo.toml --target wasm32v1-none --release
 
       - name: Run all tests
         run: cargo test --manifest-path aura-vault/Cargo.toml -- --test-threads=4 2>&1 | tee test-results-contract.txt
@@ -217,7 +217,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-unknown-unknown
+          targets: wasm32v1-none
 
       - uses: actions/cache@v4
         with:
@@ -228,25 +228,25 @@ jobs:
           key: ${{ runner.os }}-cargo-wasm-${{ hashFiles('aura-vault/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-
 
-      - run: cargo build --manifest-path aura-vault/Cargo.toml --target wasm32-unknown-unknown --release
+      - run: cargo build --manifest-path aura-vault/Cargo.toml --target wasm32v1-none --release
 
       - name: Enforce 64 KiB Soroban size limit
         run: |
-          SIZE=$(wc -c < aura-vault/target/wasm32-unknown-unknown/release/aura_vault.wasm)
+          SIZE=$(wc -c < aura-vault/target/wasm32v1-none/release/aura_vault.wasm)
           echo "Wasm size: ${SIZE} bytes"
           [ "$SIZE" -le 65536 ] || { echo "Exceeds 64 KiB Soroban limit"; exit 1; }
 
       - name: Compute SHA-256
         id: hash
         run: |
-          SHA=$(sha256sum aura-vault/target/wasm32-unknown-unknown/release/aura_vault.wasm | awk '{print $1}')
+          SHA=$(sha256sum aura-vault/target/wasm32v1-none/release/aura_vault.wasm | awk '{print $1}')
           echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
           echo "Wasm SHA-256: $SHA" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v7
         with:
           name: aura-vault-wasm-${{ github.sha }}
-          path: aura-vault/target/wasm32-unknown-unknown/release/aura_vault.wasm
+          path: aura-vault/target/wasm32v1-none/release/aura_vault.wasm
           retention-days: 30
 
   # ── Integration Tests ──────────────────────────────────────────────────────
@@ -260,7 +260,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-unknown-unknown
+          targets: wasm32v1-none
 
       - uses: actions/cache@v4
         with:

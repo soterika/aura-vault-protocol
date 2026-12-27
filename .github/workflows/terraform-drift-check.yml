@@ -44,7 +44,6 @@ jobs:
 
       - name: Plan refresh-only drift check
         id: plan
-        continue-on-error: true
         shell: bash
         run: |
           set +e
@@ -52,43 +51,56 @@ jobs:
             -refresh-only \
             -detailed-exitcode \
             -input=false \
-            -no-color 2>&1 | tee plan-output.txt
-          code=${PIPESTATUS[0]}
+            -no-color \
+            -json > plan-output.json 2>/dev/null
+          code=$?
+          if [[ "$code" == "0" || "$code" == "2" ]]; then
+            counts=$(jq -sc '
+              map(select(.type == "change_summary") | .changes)
+              | if length == 0 then error("missing change summary") else last end
+              | {add: (.add // 0), change: (.change // 0), remove: (.remove // 0)}
+            ' plan-output.json 2>/dev/null)
+            if [[ $? -ne 0 || -z "$counts" ]]; then
+              code=1
+              echo "::error::Terraform plan returned an invalid summary for ${{ matrix.environment }}."
+            fi
+          fi
+          if [[ "$code" == "0" || "$code" == "2" ]]; then
+            echo "change_counts=$counts" >> "$GITHUB_OUTPUT"
+          else
+            echo "change_counts={\"add\":0,\"change\":0,\"remove\":0}" >> "$GITHUB_OUTPUT"
+            echo "::error::Terraform plan execution failed for ${{ matrix.environment }} (exit code $code)."
+          fi
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
           exit 0
 
       - name: Record drift summary
         if: always()
         run: |
+          counts='${{ steps.plan.outputs.change_counts }}'
           case "${{ steps.plan.outputs.exit_code }}" in
-            0) echo "No remote state drift detected for ${{ matrix.environment }}." >> "$GITHUB_STEP_SUMMARY" ;;
-            2) echo "Drift detected for ${{ matrix.environment }}. A labeled issue will be created or updated." >> "$GITHUB_STEP_SUMMARY" ;;
-            *) echo "Terraform plan failed for ${{ matrix.environment }}; inspect the workflow log." >> "$GITHUB_STEP_SUMMARY" ;;
+            0) status="clean" ;;
+            2) status="drift" ;;
+            *) status="execution error" ;;
           esac
-
-      - name: Upload plan output
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: terraform-drift-${{ matrix.environment }}-${{ github.run_id }}
-          path: plan-output.txt
-          if-no-files-found: ignore
-          retention-days: 30
+          echo "## Terraform drift check: ${{ matrix.environment }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Outcome: $status" >> "$GITHUB_STEP_SUMMARY"
+          change_summary=$(jq -r '"\(.add) to add, \(.change) to change, \(.remove) to remove"' <<< "$counts")
+          echo "- Changes: $change_summary" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Create or update drift issue
         if: steps.plan.outputs.exit_code == '2'
         uses: actions/github-script@v9
         env:
           ENVIRONMENT: ${{ matrix.environment }}
+          CHANGE_COUNTS: ${{ steps.plan.outputs.change_counts }}
         with:
           script: |
-            const fs = require('fs');
             const environment = process.env.ENVIRONMENT;
             const title = `[Terraform drift] ${environment}`;
-            const fullOutput = fs.readFileSync('plan-output.txt', 'utf8');
-            const excerpt = fullOutput.slice(0, 4000);
+            const counts = JSON.parse(process.env.CHANGE_COUNTS || '{"add":0,"change":0,"remove":0}');
             const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
-            const body = `## Terraform drift detected\n\nEnvironment: \`${environment}\`\nRun: ${runUrl}\n\nThe refresh-only plan output is limited to 4,000 characters. See the workflow artifact for the complete output.\n\n\`\`\`text\n${excerpt}\n\`\`\``;
+            const body = `## Terraform drift detected\n\nEnvironment: \`${environment}\`\nChanges: ${counts.add} to add, ${counts.change} to change, ${counts.remove} to remove\nRun: ${runUrl}`;
             const { data: issues } = await github.rest.issues.listForRepo({
               ...context.repo,
               state: 'open',
@@ -118,15 +130,19 @@ jobs:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
         run: |
           if [ -z "$SLACK_WEBHOOK_URL" ]; then
-            echo "SLACK_WEBHOOK_URL is not configured; the GitHub issue and workflow artifact contain the drift report."
+            echo "SLACK_WEBHOOK_URL is not configured; the GitHub issue and workflow summary contain the change counts."
             exit 0
           fi
-          summary="Terraform drift detected in ${{ matrix.environment }}. Review $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          COUNTS='${{ steps.plan.outputs.change_counts }}'
+          ADD=$(jq -r '.add' <<< "$COUNTS")
+          CHANGE=$(jq -r '.change' <<< "$COUNTS")
+          REMOVE=$(jq -r '.remove' <<< "$COUNTS")
+          summary="Terraform drift detected in ${{ matrix.environment }}: $ADD to add, $CHANGE to change, $REMOVE to remove. Review $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           payload=$(jq -n --arg text "$summary" '{text: $text}')
           curl --fail --silent --show-error -X POST \
             -H 'Content-Type: application/json' \
             --data "$payload" "$SLACK_WEBHOOK_URL"
 
       - name: Fail on Terraform plan errors
-        if: steps.plan.outputs.exit_code == '1' || steps.plan.outputs.exit_code == ''
+        if: steps.plan.outputs.exit_code != '0' && steps.plan.outputs.exit_code != '2'
         run: exit 1

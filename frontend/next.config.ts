@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { withSentryConfig } from "@sentry/nextjs/config";
 import createNextIntlPlugin from "next-intl/plugin";
 import { validatePublicConfig } from "./src/lib/publicConfig";
 
@@ -25,7 +26,7 @@ const withBundleAnalyzer = process.env.ANALYZE === "true"
 let withSentryConfig: (config: NextConfig, options: Record<string, unknown>) => NextConfig;
 try {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  withSentryConfig = require("@sentry/nextjs").withSentryConfig;
+  withSentryConfig = require("@sentry/nextjs/config").withSentryConfig;
 } catch {
   withSentryConfig = (config) => config;
 }
@@ -55,13 +56,38 @@ const nextConfig: NextConfig = {
   turbopack: {
     resolveAlias: { "next-intl/config": "./src/i18n/request.ts" },
   },
+  webpack(config, { isServer }) {
+    if (!isServer && config.optimization?.splitChunks) {
+      config.optimization.splitChunks = {
+        ...config.optimization.splitChunks,
+        chunks: "all",
+        maxInitialRequests: 25,
+        minSize: 20_000,
+        cacheGroups: {
+          ...(typeof config.optimization.splitChunks === "object"
+            ? config.optimization.splitChunks.cacheGroups
+            : {}),
+          charts: {
+            test: /[\\/]node_modules[\\/](recharts|d3-.*|lightweight-charts)[\\/]/,
+            name: "charts",
+            chunks: "async",
+            priority: 30,
+          },
+          wallet: {
+            test: /[\\/]node_modules[\\/](@stellar|@creit\.tech)[\\/]/,
+            name: "wallet-sdk",
+            chunks: "async",
+            priority: 25,
+          },
+        },
+      };
+    }
+    return config;
+  },
 };
 
 export default withSentryConfig(withBundleAnalyzer(withNextIntl(nextConfig)), {
   silent: true,
   widenClientFileUpload: true,
-  hideSourceMaps: true,
-  autoInstrumentServerFunctions: true,
-  autoInstrumentMiddleware: true,
-  disableLogger: true,
+  sourcemaps: { deleteSourcemapsAfterUpload: true },
 });

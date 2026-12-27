@@ -29,17 +29,25 @@
 //! [`VaultError::BalanceMismatch`]: crate::VaultError::BalanceMismatch
 //! [`VaultError::ZeroAmount`]: crate::VaultError::ZeroAmount
 #![no_std]
+#![allow(unused_variables)]
 
+mod batch;
 mod errors;
+mod batch;
 mod fee;
 mod governance;
+mod keeper;
+pub use storage::KeeperRecord;
 mod interface;
 mod share_math;
 mod storage;
+mod strategy;
 
 pub use errors::VaultError;
 pub use storage::VaultState;
 
+#[cfg(test)]
+mod batch_test;
 #[cfg(test)]
 mod cei_fuzz_test;
 #[cfg(test)]
@@ -52,6 +60,9 @@ mod mutation_regression_test;
 mod security_attacks;
 #[cfg(test)]
 mod event_test;
+#[cfg(test)]
+#[path = "event_snapshots/upgrade.rs"]
+mod event_upgrade;
 #[cfg(test)]
 mod harvest_cooldown_test;
 #[cfg(test)]
@@ -80,6 +91,8 @@ mod test;
 mod reentrancy_test;
 #[cfg(test)]
 mod issue_1212_1214_1216_1217_test;
+#[cfg(test)]
+mod issue_1728_test;
 
 use soroban_sdk::{contract, contractclient, contractimpl, token, Address, Env, Symbol, Vec};
 
@@ -256,6 +269,36 @@ fn transfer_shares(env: &Env, from: &Address, to: &Address, shares: i128) -> Res
 /// persistent storage alive for the standard 30-day window.
 fn bump_user_yield(env: &Env, addr: &Address) {
     storage::bump_user_yield_ttl(env, addr);
+}
+
+/// Settle yield earned by `prior_shares` before a user's share balance changes.
+///
+/// The pending amount is written before advancing the checkpoint so the yield
+/// earned at the old balance remains claimable. Both persistent entries are
+/// created and their TTLs extended, including for a user's first deposit.
+pub(crate) fn settle_user_yield(
+    env: &Env,
+    addr: &Address,
+    prior_shares: i128,
+) -> Result<(), VaultError> {
+    let global_yps = storage::get_cumulative_yps(env);
+    let checkpoint = storage::get_user_checkpoint(env, addr);
+    let delta_yps = global_yps
+        .checked_sub(checkpoint)
+        .ok_or(VaultError::MathOverflow)?;
+    let accrued = prior_shares
+        .checked_mul(delta_yps)
+        .ok_or(VaultError::MathOverflow)?
+        .checked_div(YIELD_PRECISION)
+        .ok_or(VaultError::MathOverflow)?;
+    let pending = storage::get_user_pending_yield(env, addr)
+        .checked_add(accrued)
+        .ok_or(VaultError::MathOverflow)?;
+
+    storage::set_user_pending_yield(env, addr, pending);
+    storage::set_user_checkpoint(env, addr, global_yps);
+    bump_user_yield(env, addr);
+    Ok(())
 }
 
 fn checkpoint_total_share_seconds(env: &Env, now: u64) -> Result<(), VaultError> {
@@ -729,18 +772,13 @@ impl AuraVault {
             let new_balance = old_balance
                 .checked_add(new_shares)
                 .ok_or(VaultError::MathOverflow)?;
+            settle_user_yield(&env, &caller, old_balance)?;
             set_balance(&env, &caller, new_balance);
             storage::set_deposit_metadata(
                 &env,
                 &caller,
                 now,
                 storage::get_harvest_epoch(&env),
-            );
-            storage::set_user_checkpoint(&env, &caller, storage::get_cumulative_yps(&env));
-            storage::set_user_pending_yield(
-                &env,
-                &caller,
-                storage::get_user_pending_yield(&env, &caller),
             );
             let new_total_shares = total_shares
                 .checked_add(new_shares)
@@ -871,9 +909,9 @@ impl AuraVault {
             let next_total_shares = total_shares
                 .checked_add(minted)
                 .ok_or(VaultError::MathOverflow)?;
+            let prior_shares = get_balance(&env, &caller);
+            settle_user_yield(&env, &caller, prior_shares)?;
             set_balance(&env, &caller, new_balance);
-            storage::set_user_checkpoint(&env, &caller, storage::get_cumulative_yps(&env));
-            storage::set_user_pending_yield(&env, &caller, storage::get_user_pending_yield(&env, &caller));
             set_total_shares(&env, next_total_shares);
             set_total_deposited(&env, next_total_deposited);
             let share_price = next_total_deposited
@@ -1047,16 +1085,8 @@ impl AuraVault {
                 let new_balance = old_balance
                     .checked_add(new_shares)
                     .ok_or(VaultError::MathOverflow)?;
+                settle_user_yield(&env, &recipient, old_balance)?;
                 set_balance(&env, &recipient, new_balance);
-
-                // Update yield checkpoint so new recipients start with no
-                // outstanding yield debt from before their deposit.
-                storage::set_user_checkpoint(&env, &recipient, storage::get_cumulative_yps(&env));
-                storage::set_user_pending_yield(
-                    &env,
-                    &recipient,
-                    storage::get_user_pending_yield(&env, &recipient),
-                );
 
                 // Accumulate running totals
                 running_total_shares = running_total_shares
@@ -1261,16 +1291,11 @@ impl AuraVault {
                     .checked_sub(harvested_redeem)
                     .ok_or(VaultError::MathOverflow)?,
             );
+            settle_user_yield(&env, &caller, user_balance)?;
             set_balance(&env, &caller, new_balance);
             let new_total_shares = total_shares
                 .checked_sub(shares)
                 .ok_or(VaultError::MathOverflow)?;
-            storage::set_user_checkpoint(&env, &caller, storage::get_cumulative_yps(&env));
-            storage::set_user_pending_yield(
-                &env,
-                &caller,
-                storage::get_user_pending_yield(&env, &caller),
-            );
             let new_total_deposited = total_deposited
                 .checked_sub(redeem_amount)
                 .ok_or(VaultError::MathOverflow)?;
@@ -1482,6 +1507,7 @@ impl AuraVault {
 
             // CEI — Effects: burn shares and update state before any token transfer.
             let new_balance = user_balance - shares;
+            settle_user_yield(&env, &caller, user_balance)?;
             set_balance(&env, &caller, new_balance);
             let new_total_shares = total_shares_count
                 .checked_sub(shares)
@@ -1489,8 +1515,6 @@ impl AuraVault {
             set_total_shares(&env, new_total_shares);
             // Keep yield checkpoints current so the user's accrued yield stays
             // consistent if the vault is unpaused and they later claim it.
-            storage::set_user_checkpoint(&env, &caller, storage::get_cumulative_yps(&env));
-            storage::set_user_pending_yield(&env, &caller, storage::get_user_pending_yield(&env, &caller));
             let new_total_deposited = total_deposited
                 .checked_sub(redeem_amount)
                 .ok_or(VaultError::MathOverflow)?;
@@ -1770,6 +1794,11 @@ impl AuraVault {
         storage::get_withdrawal_entry(&env, entry_id)
     }
     // -----------------------------------------------------------------------
+    /// Return up to 20 keepers ranked by harvested yield.
+    pub fn top_keepers(env: Env, limit: u32) -> soroban_sdk::Vec<KeeperRecord> {
+        keeper::top(&env, limit)
+    }
+
     /// Inject underlying-token yield into the vault without minting new shares.
     ///
     /// Any keeper may call this to increase `total_deposited`, which raises the
@@ -3684,7 +3713,7 @@ impl AuraVault {
     }
 
     // -----------------------------------------------------------------------
-    // Governance Methods
+    // Governance methods
     // -----------------------------------------------------------------------
 
     /// Create a governance proposal to replace the admin address.
@@ -3822,7 +3851,7 @@ impl AuraVault {
     /// Returns the status of a governance proposal as a human-readable string,
     /// or `None` if the proposal ID does not exist.
     ///
-    /// Possible values: `"Pending"`, `"Approved"`, `"Executed"`, `"Rejected"`.
+    /// Possible values: `"Pending"`, `"Approved"`, `"Executed"`, `"Cancelled"`, `"Rejected"`.
     ///
     /// Read-only view; no authorisation required.
     pub fn proposal_status(env: Env, proposal_id: u64) -> Option<soroban_sdk::String> {
@@ -3831,7 +3860,13 @@ impl AuraVault {
             ProposalStatus::Ready => soroban_sdk::String::from_str(&env, "Approved"),
             ProposalStatus::Executed => soroban_sdk::String::from_str(&env, "Executed"),
             ProposalStatus::Expired => soroban_sdk::String::from_str(&env, "Rejected"),
+            ProposalStatus::Cancelled => soroban_sdk::String::from_str(&env, "Cancelled"),
         })
+    }
+
+    /// Persist expiry once after the inclusive deadline.
+    pub fn expire_operation(env: Env, id: u64) -> Result<bool, VaultError> {
+        governance::expire_operation(&env, id)
     }
 
     /// Return all governance proposals that have not expired.
