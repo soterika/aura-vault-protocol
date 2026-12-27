@@ -312,6 +312,11 @@ export default function VaultDashboard({
         handler: () => router.push("/transactions"),
       },
       {
+        key: "/",
+        label: "Focus transaction search",
+        handler: () => searchInputRef.current?.focus(),
+      },
+      {
         key: "l",
         label: "Navigate to leaderboard",
         handler: () => router.push("/leaderboard"),

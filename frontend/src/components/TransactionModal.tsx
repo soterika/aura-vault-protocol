@@ -126,6 +126,7 @@ export default function TransactionModal({
 
   // ── Body-scroll lock ─────────────────────────────────────────────────────
   useEffect(() => {
+    const opener = document.activeElement;
     const prev = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
