@@ -2,11 +2,14 @@
 
 import { type ButtonHTMLAttributes, type ReactNode } from "react";
 import { LoadingSpinner } from "./LoadingSpinner";
+
 export type ButtonTxState = "idle" | "pending" | "success" | "error";
+
 interface DepositButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   txState?: ButtonTxState;
   children?: ReactNode;
 }
+
 const stateConfig: Record<ButtonTxState, { label: string; classes: string }> = {
   idle: {
     label: "",
@@ -26,6 +29,7 @@ const stateConfig: Record<ButtonTxState, { label: string; classes: string }> = {
     classes: "bg-red-600 text-white",
   },
 };
+
 export default function DepositButton({
   txState = "idle",
   children,
@@ -36,6 +40,7 @@ export default function DepositButton({
   const config = stateConfig[txState];
   const isPending = txState === "pending";
   const isDisabled = disabled || isPending;
+
   return (
     <button
       {...props}

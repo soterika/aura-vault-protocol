@@ -16,11 +16,13 @@ import { useState, useEffect, useRef } from "react";
 import TransactionModal from "./TransactionModal";
 import DepositButton, { type ButtonTxState } from "./DepositButton";
 import { useOnboarding } from "@/components/OnboardingChecklist";
+import { useWalletStore } from "@/lib/walletStore";
+import { useVaultPause } from "@/lib/useVaultPause";
 import type { DeepLinkAction } from "@/lib/useDeepLink";
 
-type Tab = "deposit" | "withdraw" | "harvest";
+type Tab = "deposit" | "withdraw";
 
-interface Props {
+export interface VaultActionsProps {
   isPaused?: boolean;
   sharePrice?: string;
   externalModal?: Tab | null;
@@ -35,40 +37,37 @@ interface Props {
 }
 
 export default function VaultActions({
-  sharePrice,
-  isPaused,
-  externalModal,
-  onExternalModalClose,
   initialAction = null,
   initialAmount = null,
   onDeepLinkHandled,
-}: Props) {
-  const [tab, setTab] = useState<Tab>(initialAction ?? "deposit");
-  const [modal, setModal] = useState<Tab | null>(null);
-  const [balance, setBalance] = useState("1000");
-  const [depositState, setDepositState] = useState<ButtonTxState>("idle");
+  sharePrice, isPaused, externalModal, onExternalModalClose,
+}: VaultActionsProps) {
+  const [tab,                setTab]                = useState<Tab>(initialAction ?? "deposit");
+  const [modal,              setModal]              = useState<Tab | null>(null);
+  const [balance,            setBalance]            = useState("1000");
+  const [depositState,       setDepositState]       = useState<ButtonTxState>("idle");
   const deepLinkFired = useRef(false);
 
   const { markComplete } = useOnboarding();
 
   useEffect(() => {
-    if (externalModal && !isPaused) {
-      setTab(externalModal);
-      setModal(externalModal);
-    }
-  }, [externalModal, isPaused]);
-
-  // Fetch live balance
-  useEffect(() => {
-    fetch(
-      `${process.env.NEXT_PUBLIC_API_URL ?? ""}/api/vault/balance_of?address=mock`,
-    )
+    fetch(`${process.env.NEXT_PUBLIC_API_URL ?? ""}/api/vault/balance_of?address=mock`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d: { balance?: string } | null) => {
         if (d?.balance) setBalance(d.balance);
       })
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (!externalModal) return;
+    if (isPaused) {
+      onExternalModalClose?.();
+      return;
+    }
+    setTab(externalModal);
+    setModal(externalModal);
+  }, [externalModal, isPaused, onExternalModalClose]);
 
   // Issue #262: open modal from deep-link on first render only
   useEffect(() => {
@@ -92,10 +91,10 @@ export default function VaultActions({
     onExternalModalClose?.();
 
     if (type === "deposit") {
-      if (outcome === "success") markComplete("make_first_deposit");
       if (outcome === "success") {
+        markComplete("make_first_deposit");
         setDepositState("success");
-        setTimeout(() => setDepositState("idle"), 2000);
+        window.setTimeout(() => setDepositState("idle"), 2000);
       } else if (outcome === "error") {
         setDepositState("error");
         setTimeout(() => setDepositState("idle"), 2000);
@@ -109,7 +108,6 @@ export default function VaultActions({
     // Only fires once — when the deep-link-triggered modal is closed.
     if (deepLinkFired.current) {
       onDeepLinkHandled?.();
-      // Reset so subsequent manual opens don't retrigger the callback
       deepLinkFired.current = false;
     }
   }
@@ -147,17 +145,6 @@ export default function VaultActions({
         >
           Withdraw
         </button>
-        <button
-          data-cy="harvest-tab"
-          onClick={() => setTab("harvest")}
-          className={`flex-1 rounded-lg py-2 text-sm font-semibold transition-colors ${
-            tab === "harvest"
-              ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-black"
-              : "border border-zinc-300 hover:bg-zinc-50 dark:border-zinc-600 dark:hover:bg-zinc-800"
-          }`}
-        >
-          Harvest
-        </button>
       </div>
 
       <p className="text-sm text-zinc-500 mb-4">
@@ -170,7 +157,7 @@ export default function VaultActions({
         </span>
       </p>
 
-      {/* Deposit tab */}
+      {/* Deposit tab — uses animated DepositButton */}
       {tab === "deposit" && (
         <DepositButton
           disabled={isPaused}
@@ -184,25 +171,14 @@ export default function VaultActions({
       )}
 
       {/* Withdraw tab */}
-      {tab === "withdraw" && (
+      {tab !== "deposit" && (
         <button
           disabled={isPaused}
           data-cy="open-withdraw-modal"
           onClick={() => setModal("withdraw")}
           className="w-full rounded-lg bg-zinc-900 py-2.5 text-sm font-semibold text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-black dark:hover:bg-zinc-300"
         >
-          Withdraw
-        </button>
-      )}
-      {/* Harvest tab */}
-      {tab === "harvest" && (
-        <button
-          disabled={isPaused}
-          data-cy="open-harvest-modal"
-          onClick={() => setModal("harvest")}
-          className="w-full rounded-lg bg-zinc-900 py-2.5 text-sm font-semibold text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-black dark:hover:bg-zinc-300"
-        >
-          Harvest
+          {tab === "withdraw" ? "Withdraw" : "Harvest"}
         </button>
       )}
 
@@ -212,9 +188,7 @@ export default function VaultActions({
           type={modal}
           balance={balance}
           sharePrice={sharePrice}
-          initialAmount={
-            modal === initialAction ? (initialAmount ?? undefined) : undefined
-          }
+          initialAmount={modal === initialAction ? (initialAmount ?? undefined) : undefined}
           onClose={(outcome) => handleModalClose(modal, outcome)}
         />
       )}

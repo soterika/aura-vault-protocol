@@ -7,6 +7,7 @@ import { EmptyState } from './EmptyState';
 import PortfolioPanel from '@/components/PortfolioPanel';
 import { WalletAliasDisplay } from '@/components/WalletAliasDisplay';
 import CollapsibleSection from '@/components/CollapsibleSection';
+import FirstTimeDepositOnboardingModal from './FirstTimeDepositOnboardingModal';
 
 interface VaultBalance {
   usd: number;
@@ -250,6 +251,11 @@ const VaultOverviewDashboard: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-50 to-slate-100 dark:from-slate-900 dark:to-slate-800 px-4 py-8">
+      <FirstTimeDepositOnboardingModal
+        apy={vaultMetrics.apy}
+        tvl={vaultMetrics.tvl}
+        walletConnected={walletInfo.connected}
+      />
       <div className="max-w-7xl mx-auto">
         {/* Header */}
         <div className="flex flex-col gap-2 mb-12">
@@ -327,7 +333,7 @@ const VaultOverviewDashboard: React.FC = () => {
         </div>
 
         {/* Recent Transactions */}
-        <CollapsibleSection id="transaction-history" title={t('dashboard.recent_transactions', 'Transaction History')}>
+        <CollapsibleSection id="transaction-history" title={t('dashboard.recent_transactions')}>
         <div className="bg-white dark:bg-slate-800 rounded-lg shadow-lg overflow-hidden">
           <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-700">
             <h2 className="text-xl font-bold text-slate-900 dark:text-white">

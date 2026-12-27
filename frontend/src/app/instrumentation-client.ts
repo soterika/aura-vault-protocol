@@ -21,6 +21,5 @@ export function reportWebVitals(metric: NextWebVitalsMetric): void {
     name: metric.name,
     value: metric.value,
     id: metric.id,
-    navigationType: metric.startMark ?? "navigate",
   });
 }

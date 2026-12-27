@@ -29,12 +29,13 @@ Prometheus Alertmanager
 
 GitHub Actions (.github/workflows/backup-restore-test.yml)
   └─ Weekly Sunday 04:00 UTC
+       ├─ Resolve mode: real S3 restore, or dry-run if secrets are missing
        ├─ Download latest backup from S3
        ├─ Decrypt with AES-256
        ├─ Restore into isolated test DB
-       ├─ Run 8 integrity checks
+       ├─ Run schema + integrity checks
        ├─ Push restore test metrics to Pushgateway
-       └─ Slack + GitHub issue on failure
+       └─ Slack + GitHub issue on failure (issue includes log tail)
 ```
 
 ---
@@ -274,10 +275,20 @@ curl http://prometheus-pushgateway:9091/metrics | grep backup
 **What:** The weekly restore test failed — the backup cannot be restored successfully.
 
 **Action:** This is a P1. Immediately:
-1. Run `scripts/restore-test.sh` manually to reproduce.
-2. Check if the encryption key matches.
-3. Check if the S3 object is intact (`aws s3 ls --recursive s3://BUCKET/postgres-backups/`).
-4. If the backup is genuinely corrupt, trigger a new backup and re-run the restore test.
+1. Read the run's `restore-test-logs-<run-id>` artifact (also inlined in the last 40 lines of the auto-created GitHub issue).
+2. Run `scripts/restore-test.sh` manually to reproduce.
+3. Check if the encryption key matches (`BACKUP_ENCRYPTION_KEY`, min 32 chars).
+4. Check if the S3 object is intact (`aws s3 ls --recursive s3://BUCKET/postgres-backups/`).
+5. If the backup is genuinely corrupt, trigger a new backup and re-run the restore test.
+
+If the log shows `[WARN] Real restore test requested but required secrets are missing`,
+the workflow degraded to dry-run mode because `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY`, `BACKUP_BUCKET` or `BACKUP_ENCRYPTION_KEY` is unset at the
+repository level. Configure those secrets; the scheduled run keeps failing (by design)
+until they exist, so backup integrity is never silently skipped.
+
+To validate the pipeline without AWS access at any time, dispatch the workflow with
+`dry_run=true`.
 
 ---
 

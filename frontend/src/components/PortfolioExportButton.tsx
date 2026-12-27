@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   exportPortfolio,
   type ExportFormat,
@@ -13,6 +13,8 @@ import {
 export interface PortfolioExportButtonProps {
   walletAddress: string;
   network?: string;
+  filters?: Record<string, unknown>;
+  valuationTime?: string;
   position: PortfolioPosition;
   transactions: ExportTransaction[];
   /** Optional CSS class for the wrapper element */
@@ -40,6 +42,8 @@ export interface PortfolioExportButtonProps {
 export function PortfolioExportButton({
   walletAddress,
   network,
+  filters,
+  valuationTime,
   position,
   transactions,
   className = "",
@@ -47,21 +51,76 @@ export function PortfolioExportButton({
   const [format, setFormat] = useState<ExportFormat>("csv");
   const [status, setStatus] = useState<"idle" | "exporting" | "done" | "error">("idle");
   const [errorMsg, setErrorMsg] = useState("");
+  const isExportingRef = useRef(false);
+  const activeAccountRef = useRef(walletAddress);
+  const exportGenerationIdRef = useRef(0);
+  const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const handleExport = () => {
-    if (status === "exporting") return;
+  useEffect(() => {
+    if (activeAccountRef.current !== walletAddress) {
+      activeAccountRef.current = walletAddress;
+      exportGenerationIdRef.current += 1;
+      isExportingRef.current = false;
+      if (resetTimerRef.current) {
+        clearTimeout(resetTimerRef.current);
+        resetTimerRef.current = null;
+      }
+      setStatus("idle");
+      setErrorMsg("");
+    }
+  }, [walletAddress]);
+
+  const handleExport = async () => {
+    if (isExportingRef.current || status === "exporting") return;
+    isExportingRef.current = true;
     setStatus("exporting");
     setErrorMsg("");
 
+    const snapshot = {
+      format,
+      walletAddress,
+      network,
+      filters: filters ? { ...filters } : undefined,
+      valuationTime: valuationTime ?? new Date().toISOString(),
+      position: { ...position },
+      transactions: [...transactions],
+    };
+    const generationId = exportGenerationIdRef.current;
+
     try {
-      exportPortfolio(format, { walletAddress, network, position, transactions });
+      await exportPortfolio(snapshot.format, {
+        walletAddress: snapshot.walletAddress,
+        network: snapshot.network,
+        filters: snapshot.filters,
+        valuationTime: snapshot.valuationTime,
+        position: snapshot.position,
+        transactions: snapshot.transactions,
+      });
+
+      if (
+        exportGenerationIdRef.current !== generationId ||
+        activeAccountRef.current !== snapshot.walletAddress
+      ) {
+        return;
+      }
+
       setStatus("done");
       // Reset after 3 s so the user can export again
-      setTimeout(() => setStatus("idle"), 3000);
+      resetTimerRef.current = setTimeout(() => setStatus("idle"), 3000);
     } catch (err) {
+      if (
+        exportGenerationIdRef.current !== generationId ||
+        activeAccountRef.current !== snapshot.walletAddress
+      ) {
+        return;
+      }
       const msg = err instanceof Error ? err.message : "Export failed. Please try again.";
       setErrorMsg(msg);
       setStatus("error");
+    } finally {
+      if (exportGenerationIdRef.current === generationId) {
+        isExportingRef.current = false;
+      }
     }
   };
 

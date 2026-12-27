@@ -27,4 +27,6 @@ pub enum FactoryError {
     InvalidPage          = 7,
     /// The vault address being registered was already registered.
     VaultAlreadyRegistered = 8,
+    /// A positive deployment fee is set but no fee token has been configured.
+    FeeTokenNotConfigured = 9,
 }

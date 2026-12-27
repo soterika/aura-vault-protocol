@@ -129,7 +129,7 @@ export default function ShareMathConfirmationModal({
       isOpen={isOpen}
       onClose={onCancel}
       title={mode === "deposit" ? "Confirm Deposit" : "Confirm Withdrawal"}
-      maxWidth="max-w-md"
+      size="max-w-md"
     >
       <div className="space-y-4">
         {/* Primary summary */}

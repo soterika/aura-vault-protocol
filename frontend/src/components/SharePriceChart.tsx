@@ -15,7 +15,7 @@
  *  ✓ Data sourced from /api/vault/history endpoint (falls back to mock)
  */
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   Chart as ChartJS,
   CategoryScale,
@@ -49,7 +49,7 @@ type Window = "7D" | "30D" | "90D";
 
 interface PricePoint {
   timestamp: number; // epoch ms
-  price: number;     // price per share
+  price: number | null;     // price per share
 }
 
 // ─── Mock data generator ───────────────────────────────────────────────────
@@ -74,6 +74,61 @@ const WINDOW_DAYS: Record<Window, number> = {
   "90D": 90,
 };
 
+const DAY = 86_400_000;
+
+function withGaps(samples: PricePoint[]): PricePoint[] {
+  const result: PricePoint[] = [];
+  for (const sample of [...samples].sort((a, b) => a.timestamp - b.timestamp)) {
+    if (!Number.isFinite(new Date(sample.timestamp).getTime())) continue;
+    const previous = result[result.length - 1];
+    if (previous) {
+      const end = Math.floor(sample.timestamp / DAY);
+      const start = Math.floor(previous.timestamp / DAY) + 1;
+      for (let day = Math.max(start, end - 90); day < end; day++) {
+        result.push({ timestamp: day * DAY, price: null });
+      }
+    }
+    result.push({ timestamp: sample.timestamp, price: Number.isFinite(sample.price) ? sample.price : null });
+  }
+  return result;
+}
+
+const date = (point: PricePoint) => new Date(point.timestamp).toISOString().slice(0, 10);
+const price = (point: PricePoint) => point.price?.toFixed(6) ?? "Gap";
+
+function PriceDetails({ points, range }: { points: PricePoint[]; range: Window }) {
+  const first = points[0];
+  const last = points[points.length - 1];
+  const delta = points.length < 2 || first.price === null || last.price === null
+    ? null : Number((last.price - first.price).toFixed(6));
+  const change = delta === null ? "Unavailable" : delta === 0 ? "Unchanged (0.000000)"
+    : (delta > 0 ? "+" : "") + delta.toFixed(6);
+  const gaps = points.filter((point) => point.price === null).length;
+  return (
+    <div className="mt-4 space-y-2 text-sm tabular-nums">
+      <p role="status">
+        {range} · Start ({date(first)} UTC) {price(first)} · End ({date(last)} UTC) {price(last)}
+        {" · "}Change: {change}{gaps > 0 && ` · Gaps: ${gaps}`}
+      </p>
+      <details>
+        <summary className="cursor-pointer font-medium">View price data ({range})</summary>
+        <table className="mt-2 w-full text-left">
+          <caption className="sr-only">{range} share price history</caption>
+          <thead><tr><th scope="col">Date (UTC)</th><th scope="col">Share price</th></tr></thead>
+          <tbody>
+            {points.map((point, index) => (
+              <tr key={index}>
+                <th scope="row" className="font-normal">{date(point)}</th>
+                <td>{price(point)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </details>
+    </div>
+  );
+}
+
 // ─── Skeleton ──────────────────────────────────────────────────────────────
 
 function ChartSkeleton() {
@@ -92,7 +147,7 @@ function ChartSkeleton() {
  * SharePriceChart
  *
  * Renders vault share price history sourced from `/api/vault/history`.
- * Falls back to deterministic mock data if the endpoint is unavailable.
+ * Falls back to labelled mock data if the endpoint is unavailable.
  *
  * Playwright / Cypress selectors:
  *   data-cy="share-price-chart"        – outer wrapper
@@ -103,52 +158,32 @@ function ChartSkeleton() {
  */
 export default function SharePriceChart() {
   const [activeWindow, setActiveWindow] = useState<Window>("30D");
-  const [data, setData] = useState<PricePoint[] | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [history, setHistory] = useState<{ range: Window; points: PricePoint[]; demo: boolean }>();
   const chartRef = useRef(null);
 
-  const fetchHistory = useCallback(async (window: Window) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const days = WINDOW_DAYS[window];
-      const res = await fetch(`/api/vault/history?days=${days}`);
-      if (res.ok) {
-        const json = await res.json();
-        // Expect: { history: [{ timestamp, price }] } or array directly
-        const raw: PricePoint[] = Array.isArray(json)
-          ? json
-          : (json.history ?? json.data ?? null);
-        if (raw && raw.length > 0) {
-          setData(raw);
-        } else {
-          setData(generateMockHistory(days));
-        }
-      } else {
-        setData(generateMockHistory(days));
-      }
-    } catch {
-      setData(generateMockHistory(WINDOW_DAYS[window]));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
   useEffect(() => {
-    fetchHistory(activeWindow);
-  }, [activeWindow, fetchHistory]);
+    const controller = new AbortController();
+    const days = WINDOW_DAYS[activeWindow];
+    async function load() {
+      try {
+        const response = await fetch(`/api/vault/history?days=${days}`, { signal: controller.signal });
+        const demo = response.status === 404;
+        if (!response.ok && !demo) throw new Error();
+        const json = demo ? generateMockHistory(days) : await response.json();
+        const raw = Array.isArray(json) ? json : json.history ?? json.data ?? [];
+        if (!controller.signal.aborted) setHistory({ range: activeWindow, points: withGaps(raw), demo });
+      } catch {
+        if (!controller.signal.aborted) setHistory({ range: activeWindow, points: [], demo: false });
+      }
+    }
+    void load();
+    return () => controller.abort();
+  }, [activeWindow]);
 
-  // ── Chart config ────────────────────────────────────────────────────────
-
-  const labels = data
-    ? data.map((p) =>
-        new Date(p.timestamp).toLocaleDateString("en-US", {
-          month: "short",
-          day: "numeric",
-        })
-      )
-    : [];
+  const data = history?.range === activeWindow ? history.points : null;
+  const loading = !data;
+  const error = data?.length === 0 ? "Share price history unavailable." : null;
+  const labels = data?.map(date) ?? [];
 
   const prices = data ? data.map((p) => p.price) : [];
 
@@ -162,7 +197,8 @@ export default function SharePriceChart() {
         backgroundColor: "rgba(99, 102, 241, 0.08)",
         borderWidth: 2,
         fill: true,
-        pointRadius: 0,
+        spanGaps: false,
+        pointRadius: 2,
         pointHoverRadius: 5,
         pointHoverBackgroundColor: "rgb(99, 102, 241)",
         pointHoverBorderColor: "#fff",
@@ -194,6 +230,7 @@ export default function SharePriceChart() {
             if (!items.length || !data) return "";
             const pt = data[items[0].dataIndex];
             return new Date(pt.timestamp).toLocaleDateString("en-US", {
+              timeZone: "UTC",
               weekday: "short",
               year: "numeric",
               month: "short",
@@ -248,9 +285,9 @@ export default function SharePriceChart() {
           </h2>
           {!loading && data && data.length > 0 && (
             <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-              Current:{" "}
+              {history?.demo && "Demo data · "}Latest:{" "}
               <span className="font-mono font-semibold text-zinc-800 dark:text-zinc-200">
-                {data[data.length - 1].price.toFixed(6)}
+                {price(data[data.length - 1])}
               </span>
             </p>
           )}
@@ -265,6 +302,7 @@ export default function SharePriceChart() {
           {(["7D", "30D", "90D"] as Window[]).map((w) => (
             <button
               key={w}
+              type="button"
               data-cy={`window-btn-${w}`}
               onClick={() => setActiveWindow(w)}
               aria-pressed={activeWindow === w}
@@ -303,6 +341,7 @@ export default function SharePriceChart() {
           />
         )}
       </div>
+      {data && data.length > 0 && <PriceDetails points={data} range={activeWindow} />}
     </section>
   );
 }
