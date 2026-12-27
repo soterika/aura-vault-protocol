@@ -43,7 +43,7 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-unknown-unknown
+          targets: wasm32v1-none
 
       # ── Cargo cache ─────────────────────────────────────────────────────────
       - name: Cache Cargo registry

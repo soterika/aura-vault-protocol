@@ -45,6 +45,12 @@ export interface TxJob {
 const MAX_ATTEMPTS = 3;
 const BASE_DELAY_MS = 1_000;
 const TICK_INTERVAL_MS = 500;
+const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000;
+
+export interface StopWorkerResult {
+  drained: boolean;
+  unfinishedJobIds: string[];
+}
 
 // ---------------------------------------------------------------------------
 // In-memory stores
@@ -135,43 +141,59 @@ function retryDelayMs(attempt: number): number {
 // ---------------------------------------------------------------------------
 
 export async function tick(): Promise<void> {
-  // Promote jobs whose retry delay has elapsed back into the waiting queue
-  const now = Date.now();
-  for (const [id, readyAt] of retrySchedule) {
-    if (now >= readyAt) {
-      retrySchedule.delete(id);
-      waitingQueue.push(id);
-    }
-  }
+  if (shuttingDown) return;
 
-  if (waitingQueue.length === 0) return;
-
-  const id = waitingQueue.shift()!;
-  const job = jobs.get(id);
-  if (!job || job.status === "completed" || job.status === "dead") return;
-
-  update(job, { status: "active" });
-  job.attempts += 1;
+  let resolveTick!: () => void;
+  const tickPromise = new Promise<void>((resolve) => {
+    resolveTick = resolve;
+  });
+  inFlightTicks.add(tickPromise);
 
   try {
-    const result = await processor(job);
-    update(job, { status: "completed", result });
-    if (job.data.webhookUrl) {
-      await fireWebhook(job.data.webhookUrl, { jobId: job.id, status: "completed", result });
-    }
-  } catch (err) {
-    const error = err instanceof Error ? err.message : String(err);
-    if (job.attempts < MAX_ATTEMPTS) {
-      update(job, { status: "waiting", error });
-      // Schedule retry with back-off
-      retrySchedule.set(job.id, Date.now() + retryDelayMs(job.attempts));
-    } else {
-      update(job, { status: "dead", error });
-      deadLetterQueue.push(job.id);
-      if (job.data.webhookUrl) {
-        await fireWebhook(job.data.webhookUrl, { jobId: job.id, status: "dead", error });
+    // Promote jobs whose retry delay has elapsed back into the waiting queue
+    const now = Date.now();
+    for (const [id, readyAt] of retrySchedule) {
+      if (now >= readyAt) {
+        retrySchedule.delete(id);
+        waitingQueue.push(id);
       }
     }
+
+    if (waitingQueue.length === 0) return;
+
+    const id = waitingQueue.shift()!;
+    const job = jobs.get(id);
+    if (!job || job.status === "completed" || job.status === "dead") return;
+
+    update(job, { status: "active" });
+    job.attempts += 1;
+    activeJobIds.add(job.id);
+
+    try {
+      const result = await processor(job);
+      update(job, { status: "completed", result });
+      if (job.data.webhookUrl) {
+        await fireWebhook(job.data.webhookUrl, { jobId: job.id, status: "completed", result });
+      }
+    } catch (err) {
+      const error = err instanceof Error ? err.message : String(err);
+      if (job.attempts < MAX_ATTEMPTS) {
+        update(job, { status: "waiting", error });
+        // Schedule retry with back-off
+        retrySchedule.set(job.id, Date.now() + retryDelayMs(job.attempts));
+      } else {
+        update(job, { status: "dead", error });
+        deadLetterQueue.push(job.id);
+        if (job.data.webhookUrl) {
+          await fireWebhook(job.data.webhookUrl, { jobId: job.id, status: "dead", error });
+        }
+      }
+    } finally {
+      activeJobIds.delete(job.id);
+    }
+  } finally {
+    inFlightTicks.delete(tickPromise);
+    resolveTick();
   }
 }
 
@@ -180,21 +202,63 @@ export async function tick(): Promise<void> {
 // ---------------------------------------------------------------------------
 
 let tickTimer: ReturnType<typeof setInterval> | null = null;
+let shuttingDown = false;
+let shutdownPromise: Promise<StopWorkerResult> | null = null;
+const inFlightTicks = new Set<Promise<void>>();
+const activeJobIds = new Set<string>();
 
 export function startWorker(): void {
   if (tickTimer !== null) return;
+  shuttingDown = false;
   tickTimer = setInterval(() => { void tick(); }, TICK_INTERVAL_MS);
 }
 
-export function stopWorker(): void {
+export function stopWorker(timeoutMs: number = DEFAULT_SHUTDOWN_TIMEOUT_MS): Promise<StopWorkerResult> {
+  shuttingDown = true;
   if (tickTimer !== null) {
     clearInterval(tickTimer);
     tickTimer = null;
   }
+
+  if (shutdownPromise !== null) {
+    return shutdownPromise;
+  }
+
+  if (inFlightTicks.size === 0) {
+    return Promise.resolve({ drained: true, unfinishedJobIds: [] });
+  }
+
+  const pending = Promise.allSettled(Array.from(inFlightTicks)).then(
+    (): StopWorkerResult => ({ drained: true, unfinishedJobIds: [] }),
+  );
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const deadline = new Promise<StopWorkerResult>((resolve) => {
+    timer = setTimeout(() => {
+      resolve({ drained: false, unfinishedJobIds: Array.from(activeJobIds) });
+    }, Math.max(0, timeoutMs));
+  });
+
+  shutdownPromise = Promise.race([pending, deadline]).finally(() => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    shutdownPromise = null;
+  });
+
+  return shutdownPromise;
 }
 
 export function resetQueue(): void {
-  stopWorker();
+  shuttingDown = false;
+  if (tickTimer !== null) {
+    clearInterval(tickTimer);
+    tickTimer = null;
+  }
+  shutdownPromise = null;
+  inFlightTicks.clear();
+  activeJobIds.clear();
   jobs.clear();
   waitingQueue.length = 0;
   deadLetterQueue.length = 0;
@@ -207,8 +271,28 @@ export function resetQueue(): void {
 
 export function queueMetrics() {
   const all = Array.from(jobs.values());
+  const now = Date.now();
+  const waiting = all.filter((j) => j.status === "waiting").length;
+
+  let delayed = 0;
+  let nextRetryAt: number | null = null;
+
+  for (const [id, readyAt] of retrySchedule) {
+    const job = jobs.get(id);
+    if (!job || job.status !== "waiting") continue;
+    if (readyAt > now) {
+      delayed += 1;
+      if (nextRetryAt === null || readyAt < nextRetryAt) {
+        nextRetryAt = readyAt;
+      }
+    }
+  }
+
   return {
-    waiting: all.filter((j) => j.status === "waiting").length,
+    waiting,
+    ready: waiting - delayed,
+    delayed,
+    nextRetryInMs: nextRetryAt !== null ? nextRetryAt - now : null,
     active: all.filter((j) => j.status === "active").length,
     completed: all.filter((j) => j.status === "completed").length,
     failed: all.filter((j) => j.status === "failed").length,

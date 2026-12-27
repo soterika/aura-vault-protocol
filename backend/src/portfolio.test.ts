@@ -1,7 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import express from "express";
 import request from "supertest";
-import portfolioRouter, { clearPortfolioCache } from "./portfolio.js";
+import portfolioRouter, {
+  clearPortfolioCache,
+  setPortfolioLoader,
+} from "./portfolio.js";
 import { generateTokens } from "./auth.js";
 
 function createTestApp() {
@@ -52,6 +55,7 @@ describe("User Portfolio API", () => {
   });
 
   afterEach(() => {
+    setPortfolioLoader();
     // Cache is intentionally allowed to expire naturally.
   });
 
@@ -151,5 +155,123 @@ describe("User Portfolio API", () => {
 
     expect(first.body.pagination.pageSize).toBe(20);
     expect(second.body.pagination.pageSize).toBe(10);
+  });
+
+  it("coalesces ten parallel cold-cache reads into one query", async () => {
+    let queryCount = 0;
+    let releaseRead!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+
+    setPortfolioLoader(async (userId, page, pageSize) => {
+      queryCount += 1;
+      await gate;
+      return {
+        userId,
+        totalBalance: "1050",
+        positions: [],
+        pagination: { page, pageSize, total: 0 },
+      };
+    });
+
+    const requests = Array.from({ length: 10 }, () =>
+      request(app)
+        .get("/api/v1/user/portfolio?page=1&pageSize=20")
+        .set("Authorization", `Bearer ${accessToken}`)
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(queryCount).toBe(1);
+
+    releaseRead();
+    const responses = await Promise.all(requests);
+
+    expect(queryCount).toBe(1);
+    for (const res of responses) {
+      expect(res.status).toBe(200);
+      expect(res.body.userId).toBe("test-user-001");
+      expect(res.body.pagination).toEqual({ page: 1, pageSize: 20, total: 0 });
+    }
+  });
+
+  it("removes pending entry on failure so the next request retries", async () => {
+    let queryCount = 0;
+    let rejectRead!: (err: Error) => void;
+    const gate = new Promise<never>((_, reject) => {
+      rejectRead = reject;
+    });
+
+    setPortfolioLoader(async (userId, page, pageSize) => {
+      queryCount += 1;
+      if (queryCount === 1) {
+        return gate;
+      }
+      return {
+        userId,
+        totalBalance: "1050",
+        positions: [],
+        pagination: { page, pageSize, total: 0 },
+      };
+    });
+
+    const firstBatch = Array.from({ length: 3 }, () =>
+      request(app)
+        .get("/api/v1/user/portfolio")
+        .set("Authorization", `Bearer ${accessToken}`)
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(queryCount).toBe(1);
+
+    rejectRead(new Error("db connection lost"));
+    const failedResponses = await Promise.all(firstBatch);
+    for (const res of failedResponses) {
+      expect(res.status).toBe(500);
+    }
+
+    const retry = await request(app)
+      .get("/api/v1/user/portfolio")
+      .set("Authorization", `Bearer ${accessToken}`);
+
+    expect(queryCount).toBe(2);
+    expect(retry.status).toBe(200);
+    expect(retry.body.userId).toBe("test-user-001");
+  });
+
+  it("does not share pending reads across users or page sizes", async () => {
+    const otherTokens = await generateTokens(
+      "test-user-002",
+      "test-device-002",
+      "free"
+    );
+    let queryCount = 0;
+
+    setPortfolioLoader(async (userId, page, pageSize) => {
+      queryCount += 1;
+      return {
+        userId,
+        totalBalance: "1050",
+        positions: [],
+        pagination: { page, pageSize, total: 0 },
+      };
+    });
+
+    const [u1p20, u2p20, u1p10] = await Promise.all([
+      request(app)
+        .get("/api/v1/user/portfolio?page=1&pageSize=20")
+        .set("Authorization", `Bearer ${accessToken}`),
+      request(app)
+        .get("/api/v1/user/portfolio?page=1&pageSize=20")
+        .set("Authorization", `Bearer ${otherTokens.accessToken}`),
+      request(app)
+        .get("/api/v1/user/portfolio?page=1&pageSize=10")
+        .set("Authorization", `Bearer ${accessToken}`),
+    ]);
+
+    expect(queryCount).toBe(3);
+    expect(u1p20.body.userId).toBe("test-user-001");
+    expect(u2p20.body.userId).toBe("test-user-002");
+    expect(u1p10.body.pagination.pageSize).toBe(10);
   });
 });

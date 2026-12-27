@@ -105,18 +105,55 @@
 
 ### Transaction Issues
 
-#### Q: TX keeps timing out
+#### Q: My wallet says submitted but the vault hasn't updated. Should I retry?
 
-**Problem**: Transactions never confirm.
+**Wait before signing again.** A timeout can occur after submission.
+Check the network in the wallet's original activity entry. Compare it
+with the app's network warning if visible and the network shown in the
+explorer. A dismissed banner tells you nothing about the network.
+For Testnet use [Stellar Expert Testnet](https://stellar.expert/explorer/testnet),
+and for Mainnet use [Stellar Expert Public](https://stellar.expert/explorer/public).
+If the networks disagree, stop and verify the original network with support.
 
-**Solution**:
-1. Increase gas/fee:
-   ```bash
-   stellar contract invoke ... --fee 1000000
-   ```
-2. Check network status (Testnet/Mainnet up?)
-3. Verify account has sufficient XLM for fees
-4. Try again in 5 minutes
+1. **No hash?** Open wallet activity for the sending account. Look for
+   the operation by time, vault and amount. Search the public account
+   on the matching explorer too. If you cannot identify a unique match,
+   contact support before trying again.
+2. **Have a hash?** Search the explorer for all 64 hexadecimal characters.
+   On the app's [transaction page](frontend/src/app/tx/%5Bhash%5D/page.tsx)
+   (`/tx/<hash>`), use **Copy full transaction hash** beside the shortened
+   value or **View on Stellar Expert** when available. The success toast
+   may also offer **View on Explorer**. Check the destination network
+   before relying on the result. Match the sender, vault and operation.
+3. **Pending or missing?** Leave the request alone and recheck the same
+   hash after more ledgers close. An empty search or app error cannot
+   establish failure. Escalate persistent uncertainty or conflicting results.
+4. **Ledger success?** Save the ledger number, refresh the vault and check
+   the connected account and share balance. Report a stale view to support.
+   Do not submit again.
+5. **Ledger failure?** Record the result code. Check for another pending
+   or successful attempt. Once you have ruled those out and corrected
+   the cause, review the new transaction before signing once.
+
+For example, a Testnet deposit still marked pending at 14:02 UTC with
+no explorer match stays on hold. If a different Testnet withdrawal shows
+a failed ledger result at 14:05 UTC, save its code and resolve the cause
+before considering another withdrawal.
+
+**Support handoff** (copy and fill in)
+
+```text
+Network and app URL (omit query parameters):
+Public wallet address and vault contract ID:
+Operation, asset and amount:
+Transaction hash or "unknown", explorer link and ledger if known:
+Submitted at / last checked at (UTC, including date):
+Wallet, explorer and vault results / public error code:
+App version or build (unknown if unavailable), wallet version and browser:
+```
+
+Never send seed phrases, private keys, access or session tokens, signed
+transactions or recovery codes. Redact screenshots before sharing.
 
 #### Q: "Invalid authorization"
 
@@ -248,13 +285,8 @@ stellar contract invoke --id <CONTRACT_ID> --network testnet -- total_assets
 **Problem**: Deposit TXs slow to confirm.
 
 **Solution**:
-1. Testnet can be slow; wait up to 30 seconds
-2. Check Testnet status
-3. Increase fee:
-   ```bash
-   --fee 10000000  # 10M stroops
-   ```
-4. If mainnet: contact support
+Check the [submitted transaction](#q-my-wallet-says-submitted-but-the-vault-hasnt-updated-should-i-retry)
+before changing fees or signing another deposit.
 
 #### Q: Too many errors during load test
 
@@ -526,7 +558,7 @@ Error received?
 │  └─ Treat as unknown; verify get_tvl_caps() and /api/v1/vault/stats
 │
 └─ TX Timeout
-   └─ Increase fee or wait & retry
+   └─ Check the original hash and network before any retry
 ```
 
 For the full paused vs capacity-limited vs unknown-capacity guide, see
