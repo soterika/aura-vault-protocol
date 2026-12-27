@@ -320,3 +320,24 @@ html[data-compact="true"] .space-y-4 > :not([hidden]) ~ :not([hidden]) { margin-
 html[style*="--user-accent"] .bg-indigo-600 { background-color: var(--user-accent) !important; color: var(--user-accent-foreground) !important; }
 html[style*="--user-accent"] .hover\:bg-indigo-700:hover { background-color: color-mix(in srgb, var(--user-accent), var(--user-accent-foreground) 12%) !important; }
 html[style*="--user-accent"] .border-indigo-600 { border-color: var(--user-accent) !important; }
+
+@media (width < 48rem) {
+  html {
+    --mobile-inset: env(safe-area-inset-bottom, 0px);
+    --nav-clearance: calc(var(--nav-height, calc(4rem + var(--mobile-inset))) + 1rem);
+    scroll-padding-bottom: var(--nav-clearance);
+  }
+
+  .mobile-page-content {
+    padding-bottom: var(--nav-clearance);
+  }
+
+  .mobile-navigation {
+    padding: 0 env(safe-area-inset-right, 0px) var(--mobile-inset) env(safe-area-inset-left, 0px);
+  }
+
+  /* Leave the visible viewport to the form while typing. */
+  html:has(:is(input, textarea, [contenteditable="true"]):focus) .mobile-navigation {
+    display: none;
+  }
+}

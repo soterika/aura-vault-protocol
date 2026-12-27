@@ -275,3 +275,70 @@ test.describe("Freighter not installed — Firefox (extension unavailable)", () 
     expect(errors).toHaveLength(0);
   });
 });
+
+// ─── User-declined connection tests (#1196) ───────────────────────────────────
+
+test.describe("Freighter connection cancelled by user (#1196)", () => {
+  test.skip(
+    ({ browserName }) => browserName === "webkit",
+    "Freighter extension does not target WebKit"
+  );
+
+  test("shows inline toast and avoids error boundary when Freighter rejects with code -4", async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+
+    await page.addInitScript(() => {
+      Object.defineProperty(window, "freighterApi", {
+        value: {
+          isConnected: async () => false,
+          getPublicKey: async () => {
+            throw { code: -4, message: "User declined access" };
+          },
+          requestAccess: async () => {
+            throw { code: -4, message: "User declined access" };
+          },
+        },
+        configurable: true,
+      });
+    });
+
+    await page.route("**/api/vault/total_assets*", (r) =>
+      r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ total: "0" }) })
+    );
+    await page.route("**/api/vault/balance_of*", (r) =>
+      r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ balance: "0" }) })
+    );
+    await page.route("**/api/v1/vault/stats*", (r) =>
+      r.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          success: true,
+          data: { total_assets: 0, total_shares: 0, apy: 0, last_harvest: null, cached: false },
+        }),
+      })
+    );
+
+    await page.goto("/");
+
+    const connectBtn = page.getByTestId("connect-wallet-btn");
+    await expect(connectBtn).toBeVisible({ timeout: 8_000 });
+    await connectBtn.click();
+
+    const toast = page.getByTestId("wallet-cancelled-toast");
+    await expect(toast).toBeVisible({ timeout: 5_000 });
+    await expect(toast).toContainText("Wallet connection cancelled");
+
+    // Error boundary / alert must NOT be triggered
+    await expect(page.getByRole("alert")).not.toBeVisible();
+    await expect(connectBtn).toBeVisible();
+
+    // Toast disappears after 3 seconds
+    await expect(toast).not.toBeVisible({ timeout: 4_500 });
+
+    expect(errors).toHaveLength(0);
+  });
+});

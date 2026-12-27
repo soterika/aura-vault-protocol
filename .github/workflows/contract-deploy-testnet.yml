@@ -9,16 +9,19 @@ on:
       - 'aura-vault/Cargo.toml'
       - 'aura-vault/Cargo.lock'
       - 'contracts/**'
+      - '.github/workflows/contract-deploy-testnet.yml'
+      - 'scripts/*deploy_testnet.py'
   pull_request:
     paths:
       - 'aura-vault/**/*.rs'
       - 'aura-vault/Cargo.toml'
       - 'aura-vault/Cargo.lock'
       - 'contracts/**'
+      - '.github/workflows/contract-deploy-testnet.yml'
+      - 'scripts/*deploy_testnet.py'
 
 permissions:
   contents: read
-  pull-requests: write
 
 concurrency:
   group: contract-deploy-testnet-${{ github.ref }}
@@ -26,10 +29,19 @@ concurrency:
 
 env:
   NETWORK: testnet
-  WASM_PATH: aura-vault/target/wasm32-unknown-unknown/release/aura_vault.wasm
+  WASM_PATH: aura-vault/target/wasm32v1-none/release/aura_vault.wasm
 
 jobs:
+  manifest-fixtures:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -m pip install stellar-sdk==13.1.0
+      - run: python scripts/test_deploy_testnet.py
+
   deploy-and-smoke-test:
+    needs: manifest-fixtures
+    if: github.event_name == 'push'
     name: Build, Deploy to Testnet & Smoke Test
     runs-on: ubuntu-latest
     steps:
@@ -39,7 +51,7 @@ jobs:
       - name: Install Rust & wasm32 target
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-unknown-unknown
+          targets: wasm32v1-none
 
       - name: Cache Cargo dependencies
         uses: actions/cache@v4
@@ -62,9 +74,9 @@ jobs:
       - name: Build contract Wasm
         working-directory: aura-vault
         run: |
-          cargo build --target wasm32-unknown-unknown --release
-          ls -lh target/wasm32-unknown-unknown/release/aura_vault.wasm
-          sha256sum target/wasm32-unknown-unknown/release/aura_vault.wasm
+          cargo build --target wasm32v1-none --release
+          ls -lh target/wasm32v1-none/release/aura_vault.wasm
+          sha256sum target/wasm32v1-none/release/aura_vault.wasm
 
       - name: Configure Stellar CLI & CI keypair
         env:
@@ -77,32 +89,28 @@ jobs:
           stellar network add testnet \
             --rpc-url https://soroban-testnet.stellar.org \
             --network-passphrase "Test SDF Network ; September 2015"
-          stellar keys add ci-deployer --secret-key "$STELLAR_DEPLOYER_SECRET_KEY"
+          printf '%s\n' "$STELLAR_DEPLOYER_SECRET_KEY" | stellar keys add ci-deployer --secret-key
           DEPLOYER_ADDR=$(stellar keys address ci-deployer)
           echo "DEPLOYER_ADDR=$DEPLOYER_ADDR" >> "$GITHUB_ENV"
           curl -fsS "https://friendbot.stellar.org?addr=${DEPLOYER_ADDR}" > /dev/null || true
 
-      - name: Upload Wasm to Testnet
-        id: upload
-        run: |
-          WASM_HASH=$(stellar contract upload \
-            --wasm "$WASM_PATH" \
-            --source ci-deployer \
-            --network "$NETWORK" \
-            --output json | jq -r '.wasm_id // .hash')
-          echo "wasm_hash=$WASM_HASH" >> "$GITHUB_OUTPUT"
-          echo "Uploaded Wasm hash: $WASM_HASH"
+      - name: Install Stellar RPC client
+        run: python -m pip install stellar-sdk==13.1.0
 
-      - name: Deploy contract instance to Testnet
+      - name: Deploy and verify testnet instance
         id: deploy
-        run: |
-          CONTRACT_ID=$(stellar contract deploy \
-            --wasm-hash "${{ steps.upload.outputs.wasm_hash }}" \
-            --source ci-deployer \
-            --network "$NETWORK" \
-            --output json | jq -r '.contract_id')
-          echo "contract_id=$CONTRACT_ID" >> "$GITHUB_OUTPUT"
-          echo "Deployed Contract ID: $CONTRACT_ID"
+        env:
+          STELLAR_DEPLOYER_SECRET_KEY: ${{ secrets.STELLAR_DEPLOYER_SECRET_KEY }}
+        run: python scripts/deploy_testnet.py
+
+      - name: Preserve public deployment checksums even on mismatch
+        if: always() && hashFiles('deployment-manifest.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: testnet-${{ github.sha }}-${{ github.run_attempt }}
+          path: deployment-manifest.json
+          retention-days: 30
+          if-no-files-found: error
 
       - name: Initialize Vault contract
         env:
@@ -115,6 +123,7 @@ jobs:
             --source ci-deployer \
             --network "$NETWORK" \
             -- initialize \
+            --decimals 7 \
             --admin "$ADMIN_ADDR" \
             --underlying_token "$TOKEN_ID" \
             --signers "[\"$ADMIN_ADDR\",\"$ADMIN_ADDR\",\"$ADMIN_ADDR\",\"$ADMIN_ADDR\",\"$ADMIN_ADDR\"]"
@@ -140,33 +149,3 @@ jobs:
         run: |
           bash scripts/smoke-test.sh
           echo "smoke_script_status=passed" >> "$GITHUB_OUTPUT"
-
-      - name: Comment on PR with deployment & smoke test results
-        if: always() && github.event_name == 'pull_request'
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const contractId = '${{ steps.deploy.outputs.contract_id }}' || 'N/A';
-            const wasmHash = '${{ steps.upload.outputs.wasm_hash }}' || 'N/A';
-            const cliStatus = '${{ steps.cli_smoke.outputs.cli_smoke_status }}' || 'failed';
-            const scriptStatus = '${{ steps.smoke_script.outputs.smoke_script_status }}' || 'failed';
-            const body = [
-              '### Soroban Testnet Deployment',
-              '',
-              `- **Network:** \`testnet\``,
-              `- **Contract ID:** \`${contractId}\``,
-              `- **Wasm Hash:** \`${wasmHash}\``,
-              `- **CLI Smoke Test:** ${cliStatus}`,
-              `- **\`scripts/smoke-test.sh\`:** ${scriptStatus}`,
-              '',
-              contractId !== 'N/A'
-                ? `[View on Stellar Expert](https://stellar.expert/explorer/testnet/contract/${contractId})`
-                : ''
-            ].join('\n');
-
-            await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-              body
-            });

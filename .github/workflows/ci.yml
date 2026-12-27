@@ -25,7 +25,7 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-unknown-unknown
+          targets: wasm32v1-none
 
       - name: Cache Cargo registry
         uses: actions/cache@v4
@@ -38,7 +38,7 @@ jobs:
           restore-keys: ${{ runner.os }}-cargo-
 
       - name: Build Wasm (required by upgrade tests)
-        run: cargo build --target wasm32-unknown-unknown --release
+        run: cargo build --target wasm32v1-none --release
 
       - name: Run all tests
         run: cargo test -- --test-threads=4 2>&1 | tee ../test-results-rust.txt
