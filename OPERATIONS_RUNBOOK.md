@@ -2,6 +2,82 @@
 
 Quick reference for common operational tasks and troubleshooting.
 
+## Diagnose a transaction queue job
+
+Identify the queue from the submitting service and keep the original job
+ID. The [server](backend/src/index.ts) starts separate workers. A missing
+record in one queue says nothing about the other or the ledger.
+
+### In-memory transaction queue
+
+Use [these GET routes](backend/src/routes/queueRoutes.ts) on the instance
+that accepted the job. Start with `/api/v1/queue/metrics` for counts.
+For a single job, filter the response before displaying it in a trusted
+terminal. Use the service origin and UUID from the incident.
+
+```bash
+curl -fsS "$API_BASE/api/v1/queue/jobs/$JOB_ID" |
+  jq '{id, status, attempts, createdAt, updatedAt}'
+```
+
+`/api/v1/queue/dashboard` samples up to 20 waiting jobs and 10 recent dead
+jobs. `/api/v1/queue/dlq` lists all dead jobs on that instance. Both expose
+full records. Never paste payloads, signed XDR, webhook URLs, credentials,
+raw errors or processor results into incident reports.
+
+| [queue.ts state](backend/src/queue.ts#L136-L181) | Interpretation and response |
+| --- | --- |
+| waiting, 0 attempts | New job awaiting its first tick. Check worker activity if the backlog grows. |
+| active | The processor has started and the attempt count has increased. Investigate a stalled call before intervening. |
+| waiting, 1 or 2 attempts | Automatic retry scheduled or ready. Allow at least 1 second after failure one and 2 seconds after failure two. |
+| completed | Processor returned a string. Verify the ledger even if a webhook arrived. An earlier error can remain on the record. |
+| dead, 3 attempts | Final exception. The ID enters the dead-letter list for manual review. There is no fourth attempt. |
+| failed | Declared and counted, but this worker never assigns it. Check which queue supplied the status. |
+
+[Backoff](backend/src/queue.ts#L129-L150) is 1,000 × 2^(attempts − 1) ms
+from failure. Estimate eligibility from `updatedAt` (epoch ms). The private
+schedule has no lookup route. Every 500 ms a tick promotes due retries
+and takes at most one waiting job, so backlog can delay execution.
+Check processor registration if everything fails. The default processor
+throws until `setProcessor` is called.
+
+[Stopping and starting the timer](backend/src/queue.ts#L184-L202) keeps
+all records, queued IDs, retry times and dead IDs in the same process.
+Stopping does not cancel work already running. A process restart loses
+all of these, including completed and active records. Never use
+`resetQueue()` for recovery. A 404 can also mean a different replica.
+
+### Redis-backed vault queue
+
+Use authenticated [GET /api/vault/job/:jobId and GET /api/vault/queue/metrics](backend/src/routes/vaultQueueRoutes.ts).
+[Vault jobs](backend/src/vaultQueue.ts) report pending, delayed, processing,
+completed or failed. Defaults allow three total attempts with 1 s and 2 s
+backoffs. With Redis intact, waiting and delayed jobs, active job records,
+all failed jobs and up to 500 recent completions survive worker replacement.
+Active execution can be interrupted. Check for automatic recovery before
+any intervention. Redis loss or eviction can remove evidence. These routes
+do not restore the in-memory queue.
+
+### Reconcile before replay
+
+1. Record job ID, attempt count, UTC times and network. Privately match
+   the original sender, contract, operation and amount against submission
+   records for **every attempt**. Obtain the real transaction hash from
+   the submitter or wallet. A completed vault job may have `result.txHash`;
+   without signed XDR it can be a synthetic ID. Never use a job UUID or
+   synthetic result as proof of submission.
+2. Query [Stellar RPC getTransaction](https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getTransaction)
+   on the original network for each hash. On `SUCCESS`, verify the intended
+   effect and reconcile the application record. Do not replay. On `FAILED`,
+   record the ledger and failure reason and check for other attempts.
+3. Treat pending, `NOT_FOUND`, timeouts, missing hashes and conflicting
+   evidence as unknown. Recheck after ledger close and escalate unresolved
+   cases to the on-call lead with redacted metadata and public hashes.
+   Escalate immediately if a retry could duplicate a submission.
+4. Only consider an authorized fresh submission after proving all attempts
+   failed or never submitted, ruling out active and scheduled duplicates,
+   and correcting the cause. The in-memory routes expose no replay action.
+
 ## Daily Operations
 
 ### Morning Health Check (5 min)

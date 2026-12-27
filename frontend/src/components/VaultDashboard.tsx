@@ -3,9 +3,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import WalletConnect from "./WalletConnect";
 import VaultActions from "./VaultActions";
-import { OnboardingChecklist, useOnboarding } from "@/components/OnboardingChecklist";
+import { useOnboarding } from "@/components/OnboardingChecklist";
 import { FinancialValue } from "./FinancialValue";
 import { EmptyState } from "./EmptyState";
+import { useWalletStore } from "@/lib/walletStore";
+import { useAnimatedNumber } from "@/lib/useAnimatedNumber";
+import {
+  useKeyboardShortcuts,
+  type ShortcutAction,
+} from "@/lib/useKeyboardShortcuts";
+import { KeyboardShortcutHelp } from "./KeyboardShortcutHelp";
+
 import { useRouter } from "next/navigation";
 import { ExplorerLink } from "./ExplorerLink";
 import type { DeepLinkAction } from "@/lib/useDeepLink";
@@ -15,12 +23,6 @@ import { useVaultPause } from "@/lib/useVaultPause";
 import { PrintPortfolioButton } from "./PrintPortfolioButton";
 import { VaultCapacityBar } from "./VaultCapacityBar";
 import { useWalletStore } from "@/lib/walletStore";
-import { useAnimatedNumber } from "@/lib/useAnimatedNumber";
-import {
-  useKeyboardShortcuts,
-  type ShortcutAction,
-} from "@/lib/useKeyboardShortcuts";
-import { KeyboardShortcutHelp } from "./KeyboardShortcutHelp";
 
 interface VaultStats {
   tvl: string;
@@ -116,14 +118,8 @@ function TxRow({ tx }: { tx: Transaction }) {
           {tx.amount}
         </p>
 
-        <ExplorerLink
-          type="tx"
-          id={tx.hash}
-          className="font-mono text-xs text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300"
-          ariaLabel={`View transaction ${tx.hash} on explorer`}
-        >
-          {tx.hash.slice(0, 8)}…
-        </ExplorerLink>
+        <ExplorerLink type="tx" id={tx.hash} />
+        <ExplorerMenu value={tx.hash} type="tx" />
       </div>
     </div>
   );
@@ -153,23 +149,14 @@ const MOCK_TXS: Transaction[] = [
   },
 ];
 
-interface DashboardProps {
+export default function VaultDashboard({
+  initialAction, initialAmount, onDeepLinkHandled,
+}: {
   initialAction?: DeepLinkAction | null;
   initialAmount?: string | null;
   onDeepLinkHandled?: () => void;
-}
-
-export default function VaultDashboard(props: DashboardProps) {
-  const address = useWalletStore(state => state.address);
-  return (
-    <OnboardingChecklist walletAddress={address}>
-      <DashboardContent {...props} />
-    </OnboardingChecklist>
-  );
-}
-
-function DashboardContent(props: DashboardProps) {
-  const connectedAddress = useWalletStore(state => state.address);
+} = {}) {
+  const connectedAddress = useWalletStore((state) => state.address);
   const { isPaused, refresh } = useVaultPause();
   const [stats, setStats] = useState<VaultStats | null>(null);
   const [txs] = useState<Transaction[]>(MOCK_TXS);
@@ -232,7 +219,7 @@ function DashboardContent(props: DashboardProps) {
     const wsUrl =
       typeof window !== "undefined"
         ? (process.env.NEXT_PUBLIC_WS_URL ??
-            `ws://${window.location.host}/api/ws/vault`)
+          `ws://${window.location.host}/api/ws/vault`)
         : null;
 
     if (!wsUrl) return;
@@ -278,6 +265,7 @@ function DashboardContent(props: DashboardProps) {
     connect();
 
     return () => {
+      if (ws) ws.onclose = null;
       ws?.close();
       clearTimeout(reconnectTimer);
     };
@@ -312,6 +300,11 @@ function DashboardContent(props: DashboardProps) {
         key: "w",
         label: "Open Withdraw form",
         handler: () => setShortcutModal("withdraw"),
+      },
+      {
+        key: "/",
+        label: "Focus search",
+        handler: () => searchInputRef.current?.focus(),
       },
       {
         key: "h",
@@ -360,8 +353,10 @@ function DashboardContent(props: DashboardProps) {
 
   // Disable all shortcuts while any modal (including the help dialog) is open
   // or when disabled in user preferences.
-  const shortcutsDisabled = !shortcutsEnabledByPref || helpOpen || shortcutModal !== null;
+  const shortcutsDisabled =
+    !shortcutsEnabledByPref || helpOpen || shortcutModal !== null;
   useKeyboardShortcuts(shortcuts, { disabled: shortcutsDisabled });
+
   const fmtNumber = (value: string) => {
     const number = parseFloat(value);
 
@@ -393,6 +388,8 @@ function DashboardContent(props: DashboardProps) {
         shortcuts={shortcuts}
       />
 
+      <VaultPauseBanner isPaused={isPaused} />
+      <PrintPortfolioButton />
       {/* ── Header ─────────────────────────────────────────────────────────── */}
       <div className="flex items-start justify-between gap-4">
         <div className="flex flex-col gap-1">
@@ -473,6 +470,8 @@ function DashboardContent(props: DashboardProps) {
             <StatCard
               testId="price-per-share"
               label="Your Shares"
+              rawValue={parseFloat(stats!.userShares)}
+              decimals={4}
               value={fmtNumber(stats!.userShares)}
               sub={`@ ${stats!.pricePerShare} / share`}
             />
@@ -481,10 +480,13 @@ function DashboardContent(props: DashboardProps) {
 
         {!loading && (
           <p className="mt-3 text-sm text-zinc-500">
-            Price per share: {stats!.pricePerShare}
+            Price per share: <AnimatedShareBalance value={stats!.pricePerShare} priceMode />
           </p>
         )}
       </section>
+
+      <VaultCapacityBar />
+      <AdminPauseControls isPaused={isPaused} onToggle={refresh} connectedAddress={connectedAddress} />
 
       {/* ── Search ─────────────────────────────────────────────────────────── */}
       <div className="relative">
@@ -505,11 +507,6 @@ function DashboardContent(props: DashboardProps) {
           ].join(" ")}
         />
       </div>
-
-      <VaultPauseBanner isPaused={isPaused} />
-      <VaultCapacityBar />
-      <PrintPortfolioButton />
-      <AdminPauseControls isPaused={isPaused} connectedAddress={connectedAddress} onToggle={refresh} />
 
       {/* ── Wallet and Actions ─────────────────────────────────────────────── */}
       <div className="relative z-0 grid grid-cols-1 gap-6 sm:grid-cols-2">
@@ -540,7 +537,10 @@ function DashboardContent(props: DashboardProps) {
            * (managed here in VaultDashboard) to the modal inside VaultActions.
            */}
           <VaultActions
-            {...props}
+            sharePrice={stats?.pricePerShare}
+            initialAction={initialAction}
+            initialAmount={initialAmount}
+            onDeepLinkHandled={onDeepLinkHandled}
             isPaused={isPaused}
             externalModal={shortcutModal}
             onExternalModalClose={() => setShortcutModal(null)}

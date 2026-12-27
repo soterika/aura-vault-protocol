@@ -1,5 +1,6 @@
 "use client";
 
+import { WalletDialog } from "./WalletDialog";
 import React, { useState } from "react";
 import { X, ExternalLink, CheckCircle2, AlertCircle, Info, ChevronRight } from "lucide-react";
 
@@ -40,12 +41,7 @@ export function WalletSelectionModal({
   if (!isOpen) return null;
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="wallet-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200"
-    >
+    <WalletDialog titleId="wallet-modal-title" onClose={onClose}>
       <div
         className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100"
         role="document"
@@ -109,7 +105,10 @@ export function WalletSelectionModal({
                 <button
                   type="button"
                   data-testid={`wallet-option-${w.id}`}
-                  disabled={isConnecting}
+                  disabled={isConnecting || (!w.isInstalled && !w.installUrl)}
+                  aria-label={w.name}
+                  aria-describedby={`status-${w.id}`}
+                  aria-expanded={!w.isInstalled && w.installUrl ? selectedUninstalled?.id === w.id : undefined}
                   onClick={() => {
                     if (w.isInstalled) {
                       setSelectedUninstalled(null);
@@ -129,7 +128,7 @@ export function WalletSelectionModal({
                       {w.name.charAt(0)}
                     </div>
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
                           {w.name}
                         </span>
@@ -154,14 +153,14 @@ export function WalletSelectionModal({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1 text-xs text-zinc-400">
+                  <div id={`status-${w.id}`} className="flex items-center gap-1 text-xs">
                     {isTargetConnecting ? (
                       <span className="text-xs text-indigo-600 dark:text-indigo-400 font-medium">Connecting…</span>
                     ) : w.isInstalled ? (
-                      <span className="text-xs font-medium text-indigo-600 dark:text-indigo-400">Connect</span>
-                    ) : (
+                      <span className="text-xs font-medium text-indigo-600 dark:text-indigo-400">Installed · Connect</span>
+                    ) : !w.installUrl ? "Unavailable" : (
                       <span className="flex items-center gap-0.5 text-xs text-zinc-500">
-                        Install <ChevronRight size={14} />
+                        Not installed · Show instructions <ChevronRight size={14} />
                       </span>
                     )}
                   </div>
@@ -177,18 +176,19 @@ export function WalletSelectionModal({
                       How to connect with {w.name}:
                     </p>
                     <p className="leading-relaxed">{w.installInstructions}</p>
-                    <div className="flex items-center gap-2 pt-1">
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
                       <a
                         href={w.installUrl}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200 transition-colors"
                       >
-                        Install {w.name}
+                        Install {w.name} (external site, new tab)
                         <ExternalLink size={12} />
                       </a>
                       <button
                         type="button"
+                        aria-label={`Try connecting anyway with ${w.name}`}
                         onClick={() => onSelectWallet(w.id)}
                         className="rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-white dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800 transition-colors"
                       >
@@ -208,6 +208,6 @@ export function WalletSelectionModal({
           <span>Stellar Wallets Kit</span>
         </div>
       </div>
-    </div>
+    </WalletDialog>
   );
 }

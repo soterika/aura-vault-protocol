@@ -1,5 +1,6 @@
 [
   {
+    "contract": "VaultError",
     "code": 1,
     "name": "NotInitialized",
     "enum_variant": "VaultError::NotInitialized",
@@ -11,11 +12,12 @@
       "Client configured with the wrong contract ID",
       "The initialize transaction failed silently and was not retried"
     ],
-    "resolution": "Call initialize(admin, underlying_token, signers) as the deployer. If you are a user, contact the protocol admin — the vault is not yet live.",
+    "resolution": "Call initialize(admin, underlying_token, signers, decimals) as the deployer. If you are a user, contact the protocol admin — the vault is not yet live.",
     "affects": ["deposit", "withdraw", "harvest", "upgrade", "set_fees", "set_treasury"],
     "docs_url": "/docs/error-reference.md#error-1--notinitialized"
   },
   {
+    "contract": "VaultError",
     "code": 2,
     "name": "AlreadyInitialized",
     "enum_variant": "VaultError::AlreadyInitialized",
@@ -32,6 +34,7 @@
     "docs_url": "/docs/error-reference.md#error-2--alreadyinitialized"
   },
   {
+    "contract": "VaultError",
     "code": 3,
     "name": "InsufficientShares",
     "enum_variant": "VaultError::InsufficientShares",
@@ -49,22 +52,24 @@
     "docs_url": "/docs/error-reference.md#error-3--insufficientshares"
   },
   {
+    "contract": "VaultError",
     "code": 4,
     "name": "InsufficientUnderlying",
     "enum_variant": "VaultError::InsufficientUnderlying",
     "http_analog": 503,
     "severity": "critical",
-    "description": "The vault does not hold enough underlying tokens to pay out the redemption amount. This should be extremely rare under normal operation.",
+    "description": "The vault does not hold enough underlying tokens to pay out the redemption amount.",
     "common_triggers": [
       "Underlying token contract exploit draining vault funds",
       "Misconfigured fee withdrawal removing more tokens than intended",
-      "State drift between total_deposited and actual token balance (typically preceded by BalanceMismatch)"
+      "State drift between total_deposited and actual token balance"
     ],
     "resolution": "Compare total_assets() with the on-chain token balance. If there is a significant discrepancy, stop interacting and alert the protocol admin immediately.",
     "affects": ["withdraw"],
     "docs_url": "/docs/error-reference.md#error-4--insufficientunderlying"
   },
   {
+    "contract": "VaultError",
     "code": 5,
     "name": "ZeroAmount",
     "enum_variant": "VaultError::ZeroAmount",
@@ -74,123 +79,842 @@
     "common_triggers": [
       "Submitting a form without a valid amount",
       "Passing 0 to deposit(), withdraw(), or harvest()",
-      "Deposit amount too small relative to current vault size (share formula floors to zero)"
+      "Deposit amount too small relative to current vault size"
     ],
-    "resolution": "Ensure the amount is strictly positive. For very small deposits, increase the amount to guarantee at least 1 share: minimum_deposit = ceil(total_assets / total_shares).",
+    "resolution": "Ensure the amount is strictly positive. For very small deposits, increase the amount to guarantee at least 1 share.",
     "affects": ["deposit", "withdraw", "harvest"],
     "docs_url": "/docs/error-reference.md#error-5--zeroamount"
   },
   {
+    "contract": "VaultError",
     "code": 6,
     "name": "MathOverflow",
     "enum_variant": "VaultError::MathOverflow",
     "http_analog": 400,
     "severity": "error",
-    "description": "An intermediate arithmetic value exceeded the i128 maximum (2^127 - 1). The contract uses checked arithmetic throughout to detect this safely.",
+    "description": "An intermediate arithmetic value exceeded the i128 maximum (2^127 - 1).",
     "common_triggers": [
       "Passing an astronomically large amount value",
-      "Large total_assets combined with a large new deposit causing intermediate overflow",
+      "Large total_assets combined with a large new deposit",
       "Automation passing raw floating-point values instead of scaled integers"
     ],
-    "resolution": "Use i128-safe arithmetic in your client. Cap amount values at a reasonable maximum. All token amounts should be in the smallest indivisible unit (e.g., stroops).",
+    "resolution": "Use i128-safe arithmetic in your client. Cap amount values at a reasonable maximum.",
     "affects": ["deposit", "withdraw", "harvest"],
     "docs_url": "/docs/error-reference.md#error-6--mathoverflow"
   },
   {
+    "contract": "VaultError",
     "code": 7,
     "name": "InvalidAddress",
     "enum_variant": "VaultError::InvalidAddress",
     "http_analog": 400,
     "severity": "error",
-    "description": "An address argument is invalid or a fee parameter is outside the permitted range. Used as a combined sentinel for address validation and fee bounds checks.",
+    "description": "An address argument is invalid, not on the required whitelist, or a batch size is out of range.",
     "common_triggers": [
-      "perf_fee_bps > 2000 (more than 20%) passed to set_fees",
-      "mgmt_fee_bps > 100 (more than 1%) passed to set_fees",
       "Alternate yield token not registered by admin via register_yield_token",
+      "Governance operation attempted by address not in the signer whitelist",
       "Malformed Stellar address string"
     ],
-    "resolution": "Ensure perf_fee_bps is 0–2000 and mgmt_fee_bps is 0–100. For alternate yield tokens, verify the address has been whitelisted by the admin.",
-    "affects": ["set_fees", "harvest_token"],
+    "resolution": "For yield token operations, verify the address has been whitelisted by the admin. Validate all address strings against the Stellar address format.",
+    "affects": ["harvest_token", "governance"],
     "docs_url": "/docs/error-reference.md#error-7--invalidaddress"
   },
   {
+    "contract": "VaultError",
     "code": 8,
     "name": "ZeroShares",
     "enum_variant": "VaultError::ZeroShares",
     "http_analog": 422,
     "severity": "error",
-    "description": "harvest() was called when total_shares is zero — no depositors exist. Yield cannot be distributed when the depositor pool is empty.",
+    "description": "harvest() was called when total_shares is zero — no depositors exist.",
     "common_triggers": [
       "Keeper bot calling harvest before any deposits have been made",
-      "All depositors withdrew and the keeper continued harvesting",
-      "Harvesting against a newly initialized vault with no deposits yet"
+      "All depositors withdrew and the keeper continued harvesting"
     ],
-    "resolution": "Check total_assets() before calling harvest. Only harvest when total_assets() > 0. Add this guard to automated keeper scripts.",
+    "resolution": "Check total_assets() before calling harvest. Only harvest when total_assets() > 0.",
     "affects": ["harvest", "harvest_token"],
     "docs_url": "/docs/error-reference.md#error-8--zeroshares"
   },
   {
+    "contract": "VaultError",
     "code": 9,
     "name": "UpgradeUnauthorized",
     "enum_variant": "VaultError::UpgradeUnauthorized",
     "http_analog": 403,
     "severity": "error",
-    "description": "A non-admin address attempted to call upgrade(). Wasm upgrades are restricted to the configured admin address.",
+    "description": "A non-admin address attempted to call upgrade() or another admin-only function.",
     "common_triggers": [
       "Signing the upgrade transaction with a user keypair instead of the admin keypair",
-      "Admin key rotated via governance but upgrade scripts not updated",
-      "Old admin key used after a successful propose_update_admin execution"
+      "Admin key rotated via governance but upgrade scripts not updated"
     ],
-    "resolution": "Sign the upgrade transaction with the current admin keypair. If the admin key has changed, retrieve the new admin address from governance proposal history.",
-    "affects": ["upgrade"],
+    "resolution": "Sign the transaction with the current admin keypair.",
+    "affects": ["upgrade", "pause", "set_fees", "set_treasury"],
     "docs_url": "/docs/error-reference.md#error-9--upgradeunauthorized"
   },
   {
+    "contract": "VaultError",
     "code": 10,
     "name": "StorageLayoutMismatch",
     "enum_variant": "VaultError::StorageLayoutMismatch",
     "http_analog": 409,
     "severity": "error",
-    "description": "The new Wasm being uploaded has a different CURRENT_LAYOUT_VERSION than what is recorded on-chain. This prevents silent state corruption when a migration is required.",
+    "description": "The new Wasm being uploaded has a different CURRENT_LAYOUT_VERSION than what is recorded on-chain.",
     "common_triggers": [
       "Deploying a version that added storage keys without running the migration script first",
-      "Building from a branch that bumped CURRENT_LAYOUT_VERSION without reading the release notes",
       "Uploading the wrong .wasm file"
     ],
-    "resolution": "Check CURRENT_LAYOUT_VERSION in aura-vault/src/storage.rs for both the current on-chain version and the new Wasm. Follow the migration guide in the release notes. Rebuild from the correct source if needed.",
+    "resolution": "Check CURRENT_LAYOUT_VERSION in aura-vault/src/storage.rs for both the on-chain and new Wasm versions. Follow the migration guide.",
     "affects": ["upgrade"],
     "docs_url": "/docs/error-reference.md#error-10--storagelayoutmismatch"
   },
   {
+    "contract": "VaultError",
     "code": 11,
     "name": "VaultPaused",
     "enum_variant": "VaultError::VaultPaused",
     "http_analog": 503,
     "severity": "info",
-    "description": "The admin has activated the emergency pause. All state-changing operations are blocked. Read-only queries (total_assets, balance_of, is_paused) remain available.",
+    "description": "The admin has activated the emergency pause. All state-changing operations are blocked.",
     "common_triggers": [
       "Admin detected suspicious activity and manually paused the vault",
       "Scheduled maintenance",
       "Automated circuit breaker triggered"
     ],
-    "resolution": "Call is_paused() to confirm. Your funds are safe. Monitor official channels for a resumption announcement. Admin: call unpause() once the issue is resolved.",
+    "resolution": "Call is_paused() to confirm. Your funds are safe. Admin: call unpause() once the issue is resolved.",
     "affects": ["deposit", "withdraw", "harvest"],
     "docs_url": "/docs/error-reference.md#error-11--vaultpaused"
   },
   {
+    "contract": "VaultError",
     "code": 12,
     "name": "BalanceMismatch",
     "enum_variant": "VaultError::BalanceMismatch",
     "http_analog": 409,
     "severity": "critical",
-    "description": "The vault's recorded total_deposited does not match the actual on-chain token balance. This is the flash-loan guard. A suspicious event is emitted alongside this error.",
+    "description": "The vault's recorded total_deposited does not match the actual on-chain token balance. Flash-loan guard.",
     "common_triggers": [
       "Flash-loan attack attempting to inflate or deflate vault balance",
-      "Tokens sent directly to the vault contract address outside of deposit()",
-      "Bug in a wrapper contract that interacts with vault token accounts incorrectly"
+      "Tokens sent directly to the vault contract address outside of deposit()"
     ],
-    "resolution": "Regular users: retry once; if it persists, stop interacting and check the protocol status page. Developers: never send tokens directly to the vault address — always use deposit(). Admins: inspect the suspicious event for observed vs. expected amounts and consider pausing.",
+    "resolution": "Regular users: retry once. Admins: inspect the suspicious event data and consider pausing the vault.",
     "affects": ["deposit", "withdraw", "harvest"],
     "docs_url": "/docs/error-reference.md#error-12--balancemismatch"
+  },
+  {
+    "contract": "VaultError",
+    "code": 13,
+    "name": "TimelockNotExpired",
+    "enum_variant": "VaultError::TimelockNotExpired",
+    "http_analog": 425,
+    "severity": "error",
+    "description": "A governance proposal cannot be executed because its timelock has not yet expired.",
+    "common_triggers": [
+      "Calling execute() before the 24-hour waiting period has elapsed after approval"
+    ],
+    "resolution": "Wait for the timelock period to expire, then retry execute().",
+    "affects": ["execute"],
+    "docs_url": "/docs/error-reference.md#error-13--timelocknotexpired"
+  },
+  {
+    "contract": "VaultError",
+    "code": 14,
+    "name": "NotApproved",
+    "enum_variant": "VaultError::NotApproved",
+    "http_analog": 403,
+    "severity": "error",
+    "description": "A deposit is attempted by an address not approved for KYC mode, or a governance proposal has not reached its signature threshold.",
+    "common_triggers": [
+      "Deposit attempted by address not on KYC allowlist",
+      "Governance proposal has not reached required signature count"
+    ],
+    "resolution": "Obtain allowlist approval or collect more governance signatures, as applicable.",
+    "affects": ["deposit", "execute"],
+    "docs_url": "/docs/error-reference.md#error-14--notapproved"
+  },
+  {
+    "contract": "VaultError",
+    "code": 15,
+    "name": "AlreadyVoted",
+    "enum_variant": "VaultError::AlreadyVoted",
+    "http_analog": 409,
+    "severity": "error",
+    "description": "This signer has already voted on this governance proposal.",
+    "common_triggers": [
+      "vote() called by an address that already cast a vote on the same proposal"
+    ],
+    "resolution": "Each signer may only vote once per proposal. No further action needed if the vote was already recorded.",
+    "affects": ["vote"],
+    "docs_url": "/docs/error-reference.md#error-15--alreadyvoted"
+  },
+  {
+    "contract": "VaultError",
+    "code": 16,
+    "name": "TvlCapExceeded",
+    "enum_variant": "VaultError::TvlCapExceeded",
+    "http_analog": 400,
+    "severity": "error",
+    "description": "The deposit would push the vault's total assets above the configured TVL cap.",
+    "common_triggers": [
+      "Deposit amount that would exceed the configured maximum vault size"
+    ],
+    "resolution": "Deposit a smaller amount, or wait for other users to withdraw. Admins can raise the cap with set_tvl_cap.",
+    "affects": ["deposit"],
+    "docs_url": "/docs/error-reference.md#error-16--tvlcapexceeded"
+  },
+  {
+    "contract": "VaultError",
+    "code": 17,
+    "name": "YieldTooSmall",
+    "enum_variant": "VaultError::YieldTooSmall",
+    "http_analog": 400,
+    "severity": "error",
+    "description": "The yield amount is too small to distribute: it rounds to zero per share.",
+    "common_triggers": [
+      "distribute_yield called with a yield_amount so small it rounds to zero per share"
+    ],
+    "resolution": "Accumulate more yield before distributing, or wait for the vault to grow in share count.",
+    "affects": ["distribute_yield", "distribute_yield_token"],
+    "docs_url": "/docs/error-reference.md#error-17--yieldtoosmall"
+  },
+  {
+    "contract": "VaultError",
+    "code": 18,
+    "name": "DistributionAccuracyError",
+    "enum_variant": "VaultError::DistributionAccuracyError",
+    "http_analog": 400,
+    "severity": "error",
+    "description": "Yield distribution accuracy check failed — rounding error exceeds 0.01%.",
+    "common_triggers": [
+      "Very large or very uneven vaults where precision loss exceeds the guard threshold"
+    ],
+    "resolution": "Adjust the yield amount slightly or contact the vault admin if it persists.",
+    "affects": ["distribute_yield"],
+    "docs_url": "/docs/error-reference.md#error-18--distributionaccuracyerror"
+  },
+  {
+    "contract": "VaultError",
+    "code": 19,
+    "name": "InvalidNonce",
+    "enum_variant": "VaultError::InvalidNonce",
+    "http_analog": 400,
+    "severity": "error",
+    "description": "The provided nonce does not match the expected per-address nonce. Guards against replay attacks.",
+    "common_triggers": [
+      "deposit() called with a stale or reused nonce",
+      "Nonce not fetched with get_nonce() before submitting the deposit transaction"
+    ],
+    "resolution": "Fetch the current nonce with get_nonce(address) and pass the returned value as the nonce argument to deposit().",
+    "affects": ["deposit"],
+    "docs_url": "/docs/error-reference.md#error-19--invalidnonce"
+  },
+  {
+    "contract": "VaultError",
+    "code": 20,
+    "name": "WithdrawalQueued",
+    "enum_variant": "VaultError::WithdrawalQueued",
+    "http_analog": 202,
+    "severity": "info",
+    "description": "Withdrawal is queued and will be processed after the unbonding period.",
+    "common_triggers": [
+      "Withdrawal amount meets or exceeds the configured queue threshold"
+    ],
+    "resolution": "Wait for the unbonding period to elapse, then call claim_queued_withdrawal(entry_id).",
+    "affects": ["withdraw"],
+    "docs_url": "/docs/error-reference.md#error-20--withdrawalqueued"
+  },
+  {
+    "contract": "VaultError",
+    "code": 21,
+    "name": "QueueEntryNotFound",
+    "enum_variant": "VaultError::QueueEntryNotFound",
+    "http_analog": 404,
+    "severity": "error",
+    "description": "Withdrawal queue entry does not exist or has already been processed.",
+    "common_triggers": [
+      "Calling claim_queued_withdrawal with the wrong entry_id",
+      "Entry already claimed in a previous transaction"
+    ],
+    "resolution": "Verify the entry_id from the withdraw_queued event. Check if the entry was already claimed.",
+    "affects": ["claim_queued_withdrawal"],
+    "docs_url": "/docs/error-reference.md#error-21--queueentrynotfound"
+  },
+  {
+    "contract": "VaultError",
+    "code": 22,
+    "name": "QueueUnbondingPending",
+    "enum_variant": "VaultError::QueueUnbondingPending",
+    "http_analog": 425,
+    "severity": "error",
+    "description": "Withdrawal queue entry is still within the unbonding period.",
+    "common_triggers": [
+      "Calling claim_queued_withdrawal before claimable_after timestamp has passed"
+    ],
+    "resolution": "Wait until the claimable_after timestamp from the withdraw_queued event has passed.",
+    "affects": ["claim_queued_withdrawal"],
+    "docs_url": "/docs/error-reference.md#error-22--queueunbondingpending"
+  },
+  {
+    "contract": "VaultError",
+    "code": 23,
+    "name": "InvalidWithdrawalFee",
+    "enum_variant": "VaultError::InvalidWithdrawalFee",
+    "http_analog": 400,
+    "severity": "error",
+    "description": "Withdrawal fee rate exceeds the allowed maximum of 500 bps (5%).",
+    "common_triggers": [
+      "set_withdrawal_fee() called with a value above 500"
+    ],
+    "resolution": "Keep the withdrawal fee at or below 500 bps (5%).",
+    "affects": ["set_withdrawal_fee"],
+    "docs_url": "/docs/error-reference.md#error-23--invalidwithdrawalfee"
+  },
+  {
+    "contract": "VaultError",
+    "code": 24,
+    "name": "TransferFailed",
+    "enum_variant": "VaultError::TransferFailed",
+    "http_analog": 502,
+    "severity": "error",
+    "description": "A token.transfer cross-contract call did not move the expected amount (post-transfer balance assertion failed).",
+    "common_triggers": [
+      "Fee-on-transfer token that delivers fewer tokens than requested",
+      "Deflationary token with a hidden transfer tax"
+    ],
+    "resolution": "Only use standard SEP-41 tokens without transfer fees. Contact the protocol admin if this error appears with a standard token.",
+    "affects": ["deposit", "withdraw", "harvest"],
+    "docs_url": "/docs/error-reference.md#error-24--transferfailed"
+  },
+  {
+    "contract": "VaultError",
+    "code": 25,
+    "name": "OraclePriceZero",
+    "enum_variant": "VaultError::OraclePriceZero",
+    "http_analog": 502,
+    "severity": "error",
+    "description": "Oracle price is zero — feed returned a nonsensical value.",
+    "common_triggers": [
+      "Oracle feed is dead or misconfigured",
+      "Token not supported by the configured oracle"
+    ],
+    "resolution": "Check the oracle feed status. Contact the protocol admin to update the oracle configuration.",
+    "affects": ["harvest_token", "deposit_with_swap"],
+    "docs_url": "/docs/error-reference.md#error-25--oraclepricezero"
+  },
+  {
+    "contract": "VaultError",
+    "code": 26,
+    "name": "OraclePriceTooHigh",
+    "enum_variant": "VaultError::OraclePriceTooHigh",
+    "http_analog": 502,
+    "severity": "error",
+    "description": "Oracle price exceeds the sanity cap (unreasonably large value indicating possible manipulation or misconfiguration).",
+    "common_triggers": [
+      "Oracle manipulation attempt",
+      "Misconfigured price feed returning values in wrong units"
+    ],
+    "resolution": "Check the oracle feed for anomalies. Do not interact until the feed is verified.",
+    "affects": ["harvest_token", "deposit_with_swap"],
+    "docs_url": "/docs/error-reference.md#error-26--oraclepricetoohi"
+  },
+  {
+    "contract": "VaultError",
+    "code": 27,
+    "name": "OraclePriceStale",
+    "enum_variant": "VaultError::OraclePriceStale",
+    "http_analog": 502,
+    "severity": "error",
+    "description": "Oracle data is stale: the updated_at timestamp is older than the configured maximum age.",
+    "common_triggers": [
+      "Oracle keeper has not updated the price feed recently",
+      "Network issues preventing oracle updates"
+    ],
+    "resolution": "Wait for the oracle to update, or contact the oracle operator.",
+    "affects": ["harvest_token", "deposit_with_swap"],
+    "docs_url": "/docs/error-reference.md#error-27--oraclepricestale"
+  },
+  {
+    "contract": "VaultError",
+    "code": 28,
+    "name": "NotWhitelisted",
+    "enum_variant": "VaultError::NotWhitelisted",
+    "http_analog": 403,
+    "severity": "error",
+    "description": "Deposit attempted by an address not on the whitelist while whitelist-only mode is enabled.",
+    "common_triggers": [
+      "Attempting to deposit before being added to the deposit whitelist"
+    ],
+    "resolution": "Contact the vault admin to be added to the whitelist, or check if whitelist mode is enabled with is_whitelisted().",
+    "affects": ["deposit"],
+    "docs_url": "/docs/error-reference.md#error-28--notwhitelisted"
+  },
+  {
+    "contract": "VaultError",
+    "code": 29,
+    "name": "BelowMinDeposit",
+    "enum_variant": "VaultError::BelowMinDeposit",
+    "http_analog": 400,
+    "severity": "error",
+    "description": "Deposit amount is below the configured minimum deposit threshold.",
+    "common_triggers": [
+      "Depositing an amount smaller than the admin-configured minimum"
+    ],
+    "resolution": "Check min_deposit() for the current minimum and deposit at least that amount.",
+    "affects": ["deposit"],
+    "docs_url": "/docs/error-reference.md#error-29--belowmindeposit"
+  },
+  {
+    "contract": "VaultError",
+    "code": 30,
+    "name": "Reentrancy",
+    "enum_variant": "VaultError::Reentrancy",
+    "http_analog": 409,
+    "severity": "critical",
+    "description": "A reentrant call was detected and blocked by the reentrancy guard.",
+    "common_triggers": [
+      "A cross-contract callback attempting to re-enter deposit, withdraw, or harvest",
+      "Malicious contract attempting a reentrancy attack"
+    ],
+    "resolution": "Do not design contracts that re-enter AuraVault during a callback. This is a security guard.",
+    "affects": ["deposit", "withdraw", "harvest"],
+    "docs_url": "/docs/error-reference.md#error-30--reentrancy"
+  },
+  {
+    "contract": "VaultError",
+    "code": 31,
+    "name": "NoPendingAdmin",
+    "enum_variant": "VaultError::NoPendingAdmin",
+    "http_analog": 404,
+    "severity": "error",
+    "description": "No admin transfer is currently pending.",
+    "common_triggers": [
+      "Calling accept_admin() or cancel_admin() when no propose_admin() has been called"
+    ],
+    "resolution": "Call propose_admin() first to initiate a two-step admin transfer.",
+    "affects": ["accept_admin", "cancel_admin"],
+    "docs_url": "/docs/error-reference.md#error-31--nopendingadmin"
+  },
+  {
+    "contract": "VaultError",
+    "code": 32,
+    "name": "PendingAdminExpired",
+    "enum_variant": "VaultError::PendingAdminExpired",
+    "http_analog": 410,
+    "severity": "error",
+    "description": "The pending admin transfer expired before acceptance.",
+    "common_triggers": [
+      "The new admin did not call accept_admin() within the expiry window"
+    ],
+    "resolution": "Call propose_admin() again to restart the two-step transfer.",
+    "affects": ["accept_admin"],
+    "docs_url": "/docs/error-reference.md#error-32--pendingadminexpired"
+  },
+  {
+    "contract": "VaultError",
+    "code": 33,
+    "name": "Unauthorized",
+    "enum_variant": "VaultError::Unauthorized",
+    "http_analog": 403,
+    "severity": "error",
+    "description": "The caller does not satisfy the role requirement for this operation.",
+    "common_triggers": [
+      "Calling a keeper-only or guardian-only function without the required role"
+    ],
+    "resolution": "Contact the vault admin to grant the required role, or verify you are using the correct keypair.",
+    "affects": ["role-restricted functions"],
+    "docs_url": "/docs/error-reference.md#error-33--unauthorized"
+  },
+  {
+    "contract": "VaultError",
+    "code": 34,
+    "name": "CircuitBreakerTripped",
+    "enum_variant": "VaultError::CircuitBreakerTripped",
+    "http_analog": 503,
+    "severity": "critical",
+    "description": "Circuit-breaker protection tripped during price movement validation — share price moved beyond the configured limit.",
+    "common_triggers": [
+      "Abnormally large harvest inflating the share price beyond the allowed movement threshold",
+      "Misconfigured price movement limit set too low"
+    ],
+    "resolution": "Investigate the cause of the large price movement. Admin can adjust set_price_movement_limit() or manually pause/unpause.",
+    "affects": ["harvest"],
+    "docs_url": "/docs/error-reference.md#error-34--circuitbreakertripped"
+  },
+  {
+    "contract": "VaultError",
+    "code": 35,
+    "name": "NotASigner",
+    "enum_variant": "VaultError::NotASigner",
+    "http_analog": 403,
+    "severity": "error",
+    "description": "The caller is not a registered signatory for the requested governance action.",
+    "common_triggers": [
+      "Calling propose_update_admin or vote with an address not in the governance signer list"
+    ],
+    "resolution": "Only governance signers registered at initialize() time can create proposals or vote.",
+    "affects": ["propose_update_admin", "propose_update_token", "propose_parameter_update", "vote"],
+    "docs_url": "/docs/error-reference.md#error-35--notasigner"
+  },
+  {
+    "contract": "VaultError",
+    "code": 36,
+    "name": "OperationNotFound",
+    "enum_variant": "VaultError::OperationNotFound",
+    "http_analog": 404,
+    "severity": "error",
+    "description": "Multi-sig operation does not exist.",
+    "common_triggers": [
+      "Referencing a proposal_id that was never created or has been purged"
+    ],
+    "resolution": "Verify the proposal_id from the create proposal response.",
+    "affects": ["vote", "execute"],
+    "docs_url": "/docs/error-reference.md#error-36--operationnotfound"
+  },
+  {
+    "contract": "VaultError",
+    "code": 37,
+    "name": "OperationAlreadyExecuted",
+    "enum_variant": "VaultError::OperationAlreadyExecuted",
+    "http_analog": 409,
+    "severity": "error",
+    "description": "The requested operation has already been executed.",
+    "common_triggers": [
+      "Calling execute() on a proposal that was already executed"
+    ],
+    "resolution": "Check proposal_status() — if it returns 'Executed', no further action is needed.",
+    "affects": ["execute"],
+    "docs_url": "/docs/error-reference.md#error-37--operationalreadyexecuted"
+  },
+  {
+    "contract": "VaultError",
+    "code": 38,
+    "name": "OperationExpired",
+    "enum_variant": "VaultError::OperationExpired",
+    "http_analog": 410,
+    "severity": "error",
+    "description": "The requested operation has expired before execution.",
+    "common_triggers": [
+      "Proposal approved but execute() not called before the operation expiry"
+    ],
+    "resolution": "Create a new proposal and collect approvals again.",
+    "affects": ["execute"],
+    "docs_url": "/docs/error-reference.md#error-38--operationexpired"
+  },
+  {
+    "contract": "VaultError",
+    "code": 39,
+    "name": "OperationAlreadySigned",
+    "enum_variant": "VaultError::OperationAlreadySigned",
+    "http_analog": 409,
+    "severity": "error",
+    "description": "The signer has already signed this operation.",
+    "common_triggers": [
+      "A signer calling vote() twice on the same proposal"
+    ],
+    "resolution": "Each signer may only vote once per proposal.",
+    "affects": ["vote"],
+    "docs_url": "/docs/error-reference.md#error-39--operationalreadysigned"
+  },
+  {
+    "contract": "VaultError",
+    "code": 40,
+    "name": "ThresholdNotMet",
+    "enum_variant": "VaultError::ThresholdNotMet",
+    "http_analog": 425,
+    "severity": "error",
+    "description": "The operation is still pending — the signature threshold has not been met.",
+    "common_triggers": [
+      "Calling execute() before enough signers have approved the proposal"
+    ],
+    "resolution": "Collect more approvals from governance signers before executing.",
+    "affects": ["execute"],
+    "docs_url": "/docs/error-reference.md#error-40--thresholdnotmet"
+  },
+  {
+    "contract": "VaultError",
+    "code": 41,
+    "name": "InvalidThreshold",
+    "enum_variant": "VaultError::InvalidThreshold",
+    "http_analog": 400,
+    "severity": "error",
+    "description": "The provided signer threshold is invalid for the current signer set.",
+    "common_triggers": [
+      "Setting a threshold higher than the total number of registered signers",
+      "Setting a threshold of zero"
+    ],
+    "resolution": "Ensure the threshold is between 1 and the total number of signers.",
+    "affects": ["governance configuration"],
+    "docs_url": "/docs/error-reference.md#error-41--invalidthreshold"
+  },
+  {
+    "contract": "VaultError",
+    "code": 42,
+    "name": "DexSlippageExceeded",
+    "enum_variant": "VaultError::DexSlippageExceeded",
+    "http_analog": 400,
+    "severity": "error",
+    "description": "A configured swap returned fewer underlying tokens than the minimum acceptable amount.",
+    "common_triggers": [
+      "High slippage during deposit_with_swap due to thin liquidity",
+      "min_shares set too high relative to current market price"
+    ],
+    "resolution": "Increase slippage tolerance by reducing min_shares, or retry during lower volatility.",
+    "affects": ["deposit_with_swap"],
+    "docs_url": "/docs/error-reference.md#error-42--dexslippageexceeded"
+  },
+  {
+    "contract": "VaultError",
+    "code": 43,
+    "name": "DexNotConfigured",
+    "enum_variant": "VaultError::DexNotConfigured",
+    "http_analog": 503,
+    "severity": "error",
+    "description": "No DEX router has been configured by the vault administrator.",
+    "common_triggers": [
+      "Calling deposit_with_swap before the admin has called set_dex_router()"
+    ],
+    "resolution": "Contact the vault admin to configure a DEX router with set_dex_router().",
+    "affects": ["deposit_with_swap"],
+    "docs_url": "/docs/error-reference.md#error-43--dexnotconfigured"
+  },
+  {
+    "contract": "VaultError",
+    "code": 44,
+    "name": "WithdrawalLimitExceeded",
+    "enum_variant": "VaultError::WithdrawalLimitExceeded",
+    "http_analog": 429,
+    "severity": "error",
+    "description": "Withdrawal exceeds the maximum per-ledger rate limit.",
+    "common_triggers": [
+      "A single withdrawal that pushes the per-ledger total above the configured rate limit bps"
+    ],
+    "resolution": "Split the withdrawal across multiple ledgers, or contact the admin to review the rate limit configuration.",
+    "affects": ["withdraw"],
+    "docs_url": "/docs/error-reference.md#error-44--withdrawallimitexceeded"
+  },
+  {
+    "contract": "FactoryError",
+    "code": 1,
+    "name": "NotInitialized",
+    "enum_variant": "FactoryError::NotInitialized",
+    "http_analog": 503,
+    "severity": "fatal",
+    "description": "The factory contract has not been initialized via initialize().",
+    "common_triggers": [
+      "Calling deploy_vault or whitelist_token before initialize is invoked"
+    ],
+    "resolution": "Call initialize(admin, deployment_fee) as the deployer.",
+    "affects": ["deploy_vault", "whitelist_token", "set_deployment_fee"],
+    "docs_url": "/docs/error-reference.md#factoryerror-1--notinitialized"
+  },
+  {
+    "contract": "FactoryError",
+    "code": 2,
+    "name": "AlreadyInitialized",
+    "enum_variant": "FactoryError::AlreadyInitialized",
+    "http_analog": 409,
+    "severity": "error",
+    "description": "initialize() was called on a factory that has already been set up.",
+    "common_triggers": [
+      "Running the factory initialization script twice"
+    ],
+    "resolution": "Guard deployment scripts with a pre-check before calling initialize().",
+    "affects": ["initialize"],
+    "docs_url": "/docs/error-reference.md#factoryerror-2--alreadyinitialized"
+  },
+  {
+    "contract": "FactoryError",
+    "code": 3,
+    "name": "Unauthorized",
+    "enum_variant": "FactoryError::Unauthorized",
+    "http_analog": 403,
+    "severity": "error",
+    "description": "Caller is not the factory admin.",
+    "common_triggers": [
+      "Calling whitelist_token or set_deployment_fee with a non-admin keypair"
+    ],
+    "resolution": "Use the factory admin keypair to perform administrative operations.",
+    "affects": ["whitelist_token", "set_deployment_fee"],
+    "docs_url": "/docs/error-reference.md#factoryerror-3--unauthorized"
+  },
+  {
+    "contract": "FactoryError",
+    "code": 4,
+    "name": "TokenNotWhitelisted",
+    "enum_variant": "FactoryError::TokenNotWhitelisted",
+    "http_analog": 400,
+    "severity": "error",
+    "description": "The underlying token supplied to deploy_vault is not whitelisted.",
+    "common_triggers": [
+      "Registering a vault with a token the factory admin has not approved"
+    ],
+    "resolution": "Call whitelist_token(admin, token, true) before deploying vaults with that token.",
+    "affects": ["deploy_vault"],
+    "docs_url": "/docs/error-reference.md#factoryerror-4--tokennotwhitelisted"
+  },
+  {
+    "contract": "FactoryError",
+    "code": 5,
+    "name": "DeploymentFeeTooLow",
+    "enum_variant": "FactoryError::DeploymentFeeTooLow",
+    "http_analog": 402,
+    "severity": "error",
+    "description": "The XLM deployment fee sent with the call is below the required amount.",
+    "common_triggers": [
+      "Calling deploy_vault without attaching the required XLM fee"
+    ],
+    "resolution": "Check get_deployment_fee() and include at least that amount in the call.",
+    "affects": ["deploy_vault"],
+    "docs_url": "/docs/error-reference.md#factoryerror-5--deploymentfeetoolow"
+  },
+  {
+    "contract": "FactoryError",
+    "code": 6,
+    "name": "InvalidFeeAmount",
+    "enum_variant": "FactoryError::InvalidFeeAmount",
+    "http_analog": 400,
+    "severity": "error",
+    "description": "A zero or negative fee amount was provided to set_deployment_fee.",
+    "common_triggers": [
+      "Attempting to set a negative deployment fee"
+    ],
+    "resolution": "Pass 0 to make deployments free, or a positive integer for a paid deployment.",
+    "affects": ["set_deployment_fee"],
+    "docs_url": "/docs/error-reference.md#factoryerror-6--invalidfeeamount"
+  },
+  {
+    "contract": "FactoryError",
+    "code": 7,
+    "name": "InvalidPage",
+    "enum_variant": "FactoryError::InvalidPage",
+    "http_analog": 400,
+    "severity": "error",
+    "description": "Pagination arguments are out of range (page or page_size is zero or exceeds the registry size).",
+    "common_triggers": [
+      "Calling list_vaults with page_size = 0"
+    ],
+    "resolution": "Use page_size >= 1. Past-the-end pages return an empty list, not an error.",
+    "affects": ["list_vaults"],
+    "docs_url": "/docs/error-reference.md#factoryerror-7--invalidpage"
+  },
+  {
+    "contract": "FactoryError",
+    "code": 8,
+    "name": "VaultAlreadyRegistered",
+    "enum_variant": "FactoryError::VaultAlreadyRegistered",
+    "http_analog": 409,
+    "severity": "error",
+    "description": "The vault address being registered was already registered in the factory.",
+    "common_triggers": [
+      "Calling deploy_vault with the same vault address twice"
+    ],
+    "resolution": "Each vault can only be registered once. Use a different vault contract address.",
+    "affects": ["deploy_vault"],
+    "docs_url": "/docs/error-reference.md#factoryerror-8--vaultalreadyregistered"
+  },
+  {
+    "contract": "MigrationError",
+    "code": 1,
+    "name": "NotInitialized",
+    "enum_variant": "MigrationError::NotInitialized",
+    "http_analog": 503,
+    "severity": "fatal",
+    "description": "The migrator contract has not yet been initialized.",
+    "common_triggers": [
+      "Calling migrate() before initialize() has been invoked"
+    ],
+    "resolution": "Call initialize(old_vault, new_vault, expiry_timestamp) first.",
+    "affects": ["migrate"],
+    "docs_url": "/docs/error-reference.md#migrationerror-1--notinitialized"
+  },
+  {
+    "contract": "MigrationError",
+    "code": 2,
+    "name": "AlreadyInitialized",
+    "enum_variant": "MigrationError::AlreadyInitialized",
+    "http_analog": 409,
+    "severity": "error",
+    "description": "initialize() has already been called on this migrator instance.",
+    "common_triggers": [
+      "Running the migrator initialization script twice"
+    ],
+    "resolution": "The migrator is already active. No further setup needed.",
+    "affects": ["initialize"],
+    "docs_url": "/docs/error-reference.md#migrationerror-2--alreadyinitialized"
+  },
+  {
+    "contract": "MigrationError",
+    "code": 3,
+    "name": "Expired",
+    "enum_variant": "MigrationError::Expired",
+    "http_analog": 410,
+    "severity": "error",
+    "description": "The 30-day migration window has closed.",
+    "common_triggers": [
+      "User attempting to migrate after the expiry_timestamp set during initialize()"
+    ],
+    "resolution": "Deploy a new VaultMigrator with a fresh expiry window.",
+    "affects": ["migrate"],
+    "docs_url": "/docs/error-reference.md#migrationerror-3--expired"
+  },
+  {
+    "contract": "MigrationError",
+    "code": 4,
+    "name": "ZeroShares",
+    "enum_variant": "MigrationError::ZeroShares",
+    "http_analog": 400,
+    "severity": "error",
+    "description": "The user_shares argument must be greater than zero.",
+    "common_triggers": [
+      "Calling migrate() with user_shares <= 0"
+    ],
+    "resolution": "Provide a positive share count to migrate.",
+    "affects": ["migrate"],
+    "docs_url": "/docs/error-reference.md#migrationerror-4--zeroshares"
+  },
+  {
+    "contract": "MigrationError",
+    "code": 5,
+    "name": "SlippageExceeded",
+    "enum_variant": "MigrationError::SlippageExceeded",
+    "http_analog": 400,
+    "severity": "error",
+    "description": "The migration would produce tokens or new shares below the caller's slippage tolerance.",
+    "common_triggers": [
+      "Underlying tokens redeemed from old vault below min_underlying_out",
+      "New vault shares minted below min_new_shares_out"
+    ],
+    "resolution": "Widen the slippage tolerance (pass 0 to disable) or migrate a smaller share quantity.",
+    "affects": ["migrate"],
+    "docs_url": "/docs/error-reference.md#migrationerror-5--slippageexceeded"
+  },
+  {
+    "contract": "MigrationError",
+    "code": 6,
+    "name": "MathOverflow",
+    "enum_variant": "MigrationError::MathOverflow",
+    "http_analog": 400,
+    "severity": "error",
+    "description": "Arithmetic overflow in the slippage comparison.",
+    "common_triggers": [
+      "Extremely large token amounts that overflow i128"
+    ],
+    "resolution": "Migrate a smaller share quantity.",
+    "affects": ["migrate"],
+    "docs_url": "/docs/error-reference.md#migrationerror-6--mathoverflow"
+  },
+  {
+    "contract": "MigrationError",
+    "code": 7,
+    "name": "InvalidAddress",
+    "enum_variant": "MigrationError::InvalidAddress",
+    "http_analog": 400,
+    "severity": "error",
+    "description": "The old vault and new vault addresses are identical.",
+    "common_triggers": [
+      "Calling initialize() with old_vault == new_vault"
+    ],
+    "resolution": "Supply two distinct vault contract addresses.",
+    "affects": ["initialize"],
+    "docs_url": "/docs/error-reference.md#migrationerror-7--invalidaddress"
   }
 ]
