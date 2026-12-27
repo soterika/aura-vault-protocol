@@ -132,6 +132,12 @@ export function getReadPool(): pg.Pool {
   return readPool;
 }
 
+/** Alias for getReadPool() — routes read-only SELECT queries to the replica when configured. */
+export const getReadDb = getReadPool;
+
+/** Alias for getWritePool() — routes write queries to the primary instance. */
+export const getWriteDb = getWritePool;
+
 // ── Health check ────────────────────────────────────────────────────────────
 
 /**

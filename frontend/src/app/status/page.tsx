@@ -46,7 +46,7 @@ export default function VaultStatusPage() {
     try {
       const [statsResponse, upgradeResponse] = await Promise.all([
         readJson("/api/v1/vault/stats", signal),
-        readJson("/api/admin/upgrade/info", signal).catch(() => ({})),
+        readJson("/api/admin/upgrade/info", signal).catch((): Record<string, unknown> => ({})),
       ]);
       const stats = (statsResponse.data ?? statsResponse) as Record<string, unknown>;
       const fetchedAt = typeof stats.fetched_at === "string" ? stats.fetched_at : "";

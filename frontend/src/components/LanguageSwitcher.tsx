@@ -21,9 +21,14 @@ export function LanguageSwitcher() {
 
   function changeLanguage(event: React.ChangeEvent<HTMLSelectElement>) {
     const nextLocale = event.target.value as (typeof LANGUAGES)[number]["code"];
+    const localePrefixPattern = new RegExp(
+      `^/(${LANGUAGES.map((l) => l.code).join("|")})(?=/|$)`
+    );
+    const cleanPathname = pathname.replace(localePrefixPattern, "") || "/";
     const search = typeof window !== "undefined" ? window.location.search : "";
-    const target = search ? `${pathname}${search}` : pathname;
-    startTransition(() => router.replace(target, { locale: nextLocale }));
+    const hash = typeof window !== "undefined" ? window.location.hash : "";
+    const target = `${cleanPathname}${search}${hash}`;
+    startTransition(() => router.push(target, { locale: nextLocale }));
   }
 
   return (

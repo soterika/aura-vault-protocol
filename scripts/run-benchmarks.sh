@@ -105,9 +105,11 @@ GAS_OUTPUT="${OUTPUT_FILE}" \
 CARGO_EXIT=$?
 set -e
 
-# Extract any GAS_MEASURE lines that went only to stdout (belt-and-suspenders).
-grep "^GAS_MEASURE:" /tmp/gas-raw-output.txt 2>/dev/null \
-    | sed 's/^GAS_MEASURE: //' >> "${OUTPUT_FILE}" || true
+# Fall back to stdout only when the test harness could not write the file.
+if [[ ! -s "${OUTPUT_FILE}" ]]; then
+    grep "^GAS_MEASURE:" /tmp/gas-raw-output.txt 2>/dev/null \
+        | sed 's/^GAS_MEASURE: //' > "${OUTPUT_FILE}" || true
+fi
 
 if [[ $CARGO_EXIT -ne 0 ]]; then
     fail "cargo test exited with code ${CARGO_EXIT}."
