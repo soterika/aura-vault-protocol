@@ -21,6 +21,16 @@ import VaultPauseBanner from "./VaultPauseBanner";
 import AdminPauseControls from "./AdminPauseControls";
 import { useVaultPause } from "@/lib/useVaultPause";
 import { PrintPortfolioButton } from "./PrintPortfolioButton";
+import WalletConnect from "./WalletConnect";
+import VaultActions from "./VaultActions";
+import {
+  OnboardingChecklist,
+  useOnboarding,
+} from "@/components/OnboardingChecklist";
+import { FinancialValue } from "./FinancialValue";
+import { EmptyState } from "./EmptyState";
+import { AnimatedShareBalance } from "./AnimatedShareBalance";
+import { useAnimatedNumber } from "@/lib/useAnimatedNumber";
 import { VaultCapacityBar } from "./VaultCapacityBar";
 import { useWalletStore } from "@/lib/walletStore";
 
@@ -438,9 +448,8 @@ export default function VaultDashboard({
       >
         {loading ? (
           <div
-            className="grid grid-cols-2 gap-4 sm:grid-cols-4"
-            aria-busy="true"
-            aria-label="Loading vault statistics"
+            data-cy="stat-shares"
+            className="flex flex-col gap-1 rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-700 dark:bg-zinc-900"
           >
             {Array.from({ length: 4 }).map((_, index) => (
               <div
