@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { withSentryConfig } from "@sentry/nextjs/config";
 import createNextIntlPlugin from "next-intl/plugin";
 import { validatePublicConfig } from "./src/lib/publicConfig";
 
@@ -88,8 +89,5 @@ const nextConfig: NextConfig = {
 export default withSentryConfig(withBundleAnalyzer(withNextIntl(nextConfig)), {
   silent: true,
   widenClientFileUpload: true,
-  hideSourceMaps: true,
-  autoInstrumentServerFunctions: true,
-  autoInstrumentMiddleware: true,
-  disableLogger: true,
+  sourcemaps: { deleteSourcemapsAfterUpload: true },
 });
