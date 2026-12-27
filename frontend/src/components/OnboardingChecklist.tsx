@@ -62,12 +62,12 @@ function loadProgress(walletAddress: string | null): Set<ChecklistItemId> {
 
 function saveProgress(
   walletAddress: string | null,
-  completed: Set<ChecklistItemId>
+  completed: Set<ChecklistItemId>,
 ): void {
   try {
     localStorage.setItem(
       storageKey(walletAddress),
-      JSON.stringify(Array.from(completed))
+      JSON.stringify(Array.from(completed)),
     );
   } catch {
     // localStorage not available (SSR / private browsing)
@@ -102,7 +102,8 @@ interface OnboardingContextValue {
 const OnboardingContext = createContext<OnboardingContextValue>({ markComplete: () => {} });
 
 export function useOnboarding(): OnboardingContextValue {
-  return useContext(OnboardingContext);
+  const ctx = useContext(OnboardingContext);
+  return ctx;
 }
 
 // ─── Component ───────────────────────────────────────────────────────────────
@@ -139,7 +140,7 @@ export function OnboardingChecklist({
         return next;
       });
     },
-    [walletAddress]
+    [walletAddress],
   );
 
   const handleDismiss = useCallback(() => {
@@ -223,7 +224,10 @@ export function OnboardingChecklist({
 
         {/* Items */}
         {!collapsed && (
-          <ul className="divide-y divide-zinc-50 px-2 pb-3 dark:divide-zinc-800" role="list">
+          <ul
+            className="divide-y divide-zinc-50 px-2 pb-3 dark:divide-zinc-800"
+            role="list"
+          >
             {CHECKLIST_ITEMS.map((item) => {
               const done = completed.has(item.id);
               return (
@@ -258,9 +262,7 @@ export function OnboardingChecklist({
                       </p>
                     )}
                   </div>
-                  {done && (
-                    <span className="sr-only">completed</span>
-                  )}
+                  {done && <span className="sr-only">completed</span>}
                 </li>
               );
             })}

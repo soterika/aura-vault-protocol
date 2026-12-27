@@ -43,8 +43,9 @@ export interface ExplorerMenuProps {
   /**
    * Stellar network to use for explorer URLs.
    * Defaults to resolveNetwork() (reads NEXT_PUBLIC_STELLAR_NETWORK → "testnet").
+   * Unknown networks render a copyable identifier without explorer links.
    */
-  network?: StellarNetwork;
+  network?: StellarNetwork | string;
   /** Extra class names applied to the trigger button */
   className?: string;
 }
@@ -59,7 +60,10 @@ export function ExplorerMenu({
   network,
   className = "",
 }: ExplorerMenuProps) {
-  const resolvedNetwork = resolveNetwork(network ?? null);
+  const isExplicitUnknown =
+    network !== undefined && network !== "mainnet" && network !== "testnet";
+
+  const resolvedNetwork = resolveNetwork(isExplicitUnknown ? null : (network ?? null));
   const items: ExplorerUrls[] =
     type === "tx"
       ? txExplorerUrls(value, resolvedNetwork)
@@ -92,7 +96,31 @@ export function ExplorerMenu({
 
     document.addEventListener("keydown", onKey);
     document.addEventListener("pointerdown", onPointerDown);
-    return () => {
+    if (isExplicitUnknown) {
+    return (
+      <span
+        className={`inline-flex items-center gap-1.5 font-mono text-xs text-zinc-700 dark:text-zinc-300 ${className}`}
+        data-network={network}
+        title={`Unknown network (${network}): ${value}`}
+      >
+        <span>{shortValue}</span>
+        <button
+          type="button"
+          onClick={() => {
+            if (typeof navigator !== "undefined" && navigator.clipboard) {
+              void navigator.clipboard.writeText(value);
+            }
+          }}
+          aria-label={`Copy ${type} ${value}`}
+          className="rounded border border-current/20 px-1.5 py-0.5 text-xs hover:bg-current/10"
+        >
+          Copy
+        </button>
+      </span>
+    );
+  }
+
+  return () => {
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("pointerdown", onPointerDown);
     };
@@ -136,6 +164,30 @@ export function ExplorerMenu({
     value.length > 12
       ? `${value.slice(0, 6)}…${value.slice(-4)}`
       : value;
+
+  if (isExplicitUnknown) {
+    return (
+      <span
+        className={`inline-flex items-center gap-1.5 font-mono text-xs text-zinc-700 dark:text-zinc-300 ${className}`}
+        data-network={network}
+        title={`Unknown network (${network}): ${value}`}
+      >
+        <span>{shortValue}</span>
+        <button
+          type="button"
+          onClick={() => {
+            if (typeof navigator !== "undefined" && navigator.clipboard) {
+              void navigator.clipboard.writeText(value);
+            }
+          }}
+          aria-label={`Copy ${type} ${value}`}
+          className="rounded border border-current/20 px-1.5 py-0.5 text-xs hover:bg-current/10"
+        >
+          Copy
+        </button>
+      </span>
+    );
+  }
 
   return (
     <span className="relative inline-flex items-center gap-1">

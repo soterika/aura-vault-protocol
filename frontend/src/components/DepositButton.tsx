@@ -2,15 +2,19 @@
 
 import { type ButtonHTMLAttributes, type ReactNode } from "react";
 import { LoadingSpinner } from "./LoadingSpinner";
+
 export type ButtonTxState = "idle" | "pending" | "success" | "error";
+
 interface DepositButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   txState?: ButtonTxState;
   children?: ReactNode;
 }
+
 const stateConfig: Record<ButtonTxState, { label: string; classes: string }> = {
   idle: {
     label: "",
-    classes: "bg-indigo-600 hover:bg-indigo-700 text-white dark:bg-indigo-500 dark:hover:bg-indigo-600",
+    classes:
+      "bg-indigo-600 hover:bg-indigo-700 text-white dark:bg-indigo-500 dark:hover:bg-indigo-600",
   },
   pending: {
     label: "Processing…",
@@ -25,6 +29,7 @@ const stateConfig: Record<ButtonTxState, { label: string; classes: string }> = {
     classes: "bg-red-600 text-white",
   },
 };
+
 export default function DepositButton({
   txState = "idle",
   children,
@@ -35,12 +40,15 @@ export default function DepositButton({
   const config = stateConfig[txState];
   const isPending = txState === "pending";
   const isDisabled = disabled || isPending;
+
   return (
     <button
       {...props}
       disabled={isDisabled}
       aria-busy={isPending}
-      aria-label={config.label || (typeof children === "string" ? children : "Deposit")}
+      aria-label={
+        config.label || (typeof children === "string" ? children : "Deposit")
+      }
       className={`
         inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5
         text-sm font-semibold transition-all duration-200

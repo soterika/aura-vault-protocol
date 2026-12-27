@@ -13,6 +13,8 @@
 
 "use client";
 
+import { getVaultWsUrl } from "@/lib/wsUrl";
+
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   DndContext,
@@ -50,6 +52,7 @@ import AdminPauseControls from "@/components/AdminPauseControls";
 import VaultActions from "@/components/VaultActions";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { useVaultPause } from "@/lib/useVaultPause";
+import { useWalletStore } from "@/lib/walletStore";
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
 
@@ -252,7 +255,7 @@ export function SortableDashboardGrid() {
   const [loading, setLoading] = useState(true);
   const [liveMsg, setLiveMsg] = useState("");
   const [activeId, setActiveId] = useState<WidgetId | null>(null);
-  const [connectedAddress, setConnectedAddress] = useState<string | null>(null);
+  const connectedAddress = useWalletStore((s) => s.address);
   const wsRef = useRef<WebSocket | null>(null);
 
   // Derive wallet address from the user position (set when wallet is connected)
@@ -364,22 +367,21 @@ export function SortableDashboardGrid() {
     }
   }, []);
 
-  // ── WebSocket live updates ───────────────────────────────────────────────────
+    // ── WebSocket live updates ───────────────────────────────────────────────────
   useEffect(() => {
-    const wsUrl =
-      typeof window !== "undefined"
-        ? (process.env.NEXT_PUBLIC_WS_URL ??
-          `ws://${window.location.host}/api/ws/vault`)
-        : null;
+    const wsUrl = getVaultWsUrl();
     if (!wsUrl) return;
 
-    let ws: WebSocket;
-    let reconnectTimer: ReturnType<typeof setTimeout>;
+    let disposed = false;
+    let ws: WebSocket | undefined;
+    let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 
     function connect() {
+      if (disposed) return;
       ws = new WebSocket(wsUrl!);
       wsRef.current = ws;
       ws.onmessage = (evt) => {
+        if (disposed) return;
         try {
           const msg = JSON.parse(evt.data as string);
           if (msg.type === "vault_update") {
@@ -403,14 +405,20 @@ export function SortableDashboardGrid() {
         }
       };
       ws.onclose = () => {
+        if (disposed) return;
         reconnectTimer = setTimeout(connect, 5000);
       };
     }
 
     connect();
     return () => {
-      ws?.close();
+      disposed = true;
       clearTimeout(reconnectTimer);
+      if (ws) {
+        ws.onclose = null;
+        ws.onmessage = null;
+        ws.close();
+      }
     };
   }, []);
 
@@ -419,22 +427,6 @@ export function SortableDashboardGrid() {
     const interval = setInterval(fetchStats, 30_000);
     return () => clearInterval(interval);
   }, [fetchStats]);
-
-  // ── Wallet address detection ─────────────────────────────────────────────────
-  // WalletConnect persists the connected wallet state to localStorage.
-  // We read it so AdminPauseControls can compare against NEXT_PUBLIC_ADMIN_ADDRESS.
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    try {
-      const raw = localStorage.getItem("walletState");
-      if (raw) {
-        const parsed = JSON.parse(raw) as { address?: string };
-        if (parsed?.address) setConnectedAddress(parsed.address);
-      }
-    } catch {
-      // ignore parse errors
-    }
-  }, []);
 
   // ── Active drag overlay widget ───────────────────────────────────────────────
   const activeWidget = activeId

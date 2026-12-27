@@ -82,9 +82,7 @@ function ConversionTooltip({
         className="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 w-64 -translate-x-1/2 rounded-lg bg-zinc-900 px-3 py-2.5 text-xs text-zinc-100 opacity-0 shadow-lg transition-opacity duration-150 group-hover:opacity-100 dark:bg-zinc-100 dark:text-zinc-900"
       >
         <span className="block font-semibold mb-1">Conversion Formula</span>
-        <span className="block mb-1 font-mono">
-          {formula}
-        </span>
+        <span className="block mb-1 font-mono">{formula}</span>
         <span className="block text-zinc-300 dark:text-zinc-600">
           1 {shareSymbol} = {sharePrice} {tokenSymbol}
         </span>
@@ -144,7 +142,7 @@ export function ShareBalanceDisplay({
   const variantClasses = {
     compact: "text-xs gap-1",
     default: "text-sm gap-1.5",
-    large:   "text-base gap-2",
+    large: "text-base gap-2",
   }[variant];
 
   const primaryFontClass = {
