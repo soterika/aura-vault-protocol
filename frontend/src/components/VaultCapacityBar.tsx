@@ -1,21 +1,11 @@
 "use client";
 
-/**
- * VaultCapacityBar — Issue #1005
- *
- * Shows a visual progress bar indicating TVL cap usage.
- * - Hidden when no tvl_cap is set on the vault stats
- * - Green < 80%, Yellow 80–95%, Red > 95%
- * - Tooltip shows current TVL, cap, and remaining capacity
- * - Accessible: <progress> element with aria-valuenow/max/label
- * - Updates every 60 seconds via SWR (simulated with useEffect + interval)
- */
-
 import { useState, useEffect, useCallback } from "react";
 
 export interface VaultCapacityData {
-  total_assets: number;
-  tvl_cap: number | null;
+  total_assets: number | string;
+  tvl_cap: number | string | null;
+  token_symbol?: string;
 }
 
 interface VaultCapacityBarProps {
@@ -45,10 +35,20 @@ const tierTextStyles: Record<CapacityTier, string> = {
   red:    "text-red-700 dark:text-red-400",
 };
 
-function formatTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(2)}K`;
-  return n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+// Parse decimal token values without subtracting floating-point balances.
+function toStroops(value: unknown): bigint | null {
+  if (typeof value !== "number" && typeof value !== "string") return null;
+  const raw = typeof value === "number" && value > 0 && value < 0.000001
+    ? value.toFixed(7) : String(value);
+  if (!/^\d+(?:\.\d{1,7})?$/.test(raw) || Number(raw) !== Number(value)) return null;
+  const [whole, fraction = ""] = raw.split(".");
+  const units = BigInt(whole + fraction.padEnd(7, "0"));
+  return typeof value === "number" && units > Number.MAX_SAFE_INTEGER ? null : units;
+}
+
+function formatTokens(units: bigint) {
+  const fraction = String(units % 10000000n).padStart(7, "0").replace(/0+$/, "");
+  return (units / 10000000n).toLocaleString("en-US") + (fraction ? "." + fraction : "");
 }
 
 export function VaultCapacityBar({
@@ -57,14 +57,16 @@ export function VaultCapacityBar({
 }: VaultCapacityBarProps) {
   const [data, setData] = useState<VaultCapacityData | null>(null);
   const [error, setError] = useState(false);
-  const [tooltipVisible, setTooltipVisible] = useState(false);
+
 
   const fetchData = useCallback(async () => {
     try {
       const res = await fetch(apiUrl);
       if (!res.ok) throw new Error(`${res.status}`);
-      const json = (await res.json()) as VaultCapacityData;
-      setData(json);
+      const json = await res.json();
+      const stats = json.data ?? json;
+      if (stats.stale) throw new Error("Stale capacity");
+      setData(stats);
       setError(false);
     } catch {
       setError(true);
@@ -78,110 +80,38 @@ export function VaultCapacityBar({
     return () => clearInterval(id);
   }, [fetchData, refreshInterval]);
 
-  // Hidden when no cap configured or data not yet loaded
-  if (!data || data.tvl_cap === null || data.tvl_cap <= 0) {
-    return null;
-  }
+  const unavailable = <p role="status">Vault capacity unavailable</p>;
+  if (error) return unavailable;
+  if (!data) return <p role="status">Loading vault capacity…</p>;
 
-  if (error) {
-    return null; // silent failure — don't break the dashboard
-  }
+  const cap = toStroops(data.tvl_cap);
+  if (data.tvl_cap === null || cap === 0n) return <p>Vault capacity is uncapped</p>;
+  const used = toStroops(data.total_assets);
+  if (cap === null || used === null) return unavailable;
 
-  const { total_assets, tvl_cap } = data;
-  const pct = Math.min(100, Math.max(0, (total_assets / tvl_cap) * 100));
-  const remaining = Math.max(0, tvl_cap - total_assets);
+  const remaining = used >= cap ? 0n : cap - used;
+  const pct = remaining === 0n ? 100 : Number(used * 1000n / cap) / 10;
   const tier = getTier(pct);
-  const pctDisplay = pct.toFixed(1);
-
-  const labelId = "vault-capacity-label";
-  const descId = "vault-capacity-desc";
+  const unit = data.token_symbol || "XLM";
+  const summary = remaining === 0n ? "Vault full" : `${pct}% full`;
+  const details = `${formatTokens(remaining)} ${unit} remaining of ${formatTokens(cap)} ${unit}`;
 
   return (
-    <section
-      aria-labelledby={labelId}
-      className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-700 dark:bg-zinc-900"
-    >
-      {/* Header row */}
-      <div className="flex items-center justify-between mb-2">
-        <span
-          id={labelId}
-          className="text-xs font-medium uppercase tracking-wide text-zinc-500"
-        >
-          Vault Capacity
-        </span>
-
-        {/* Tooltip trigger */}
-        <div className="relative">
-          <button
-            type="button"
-            aria-describedby={descId}
-            className="text-xs text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300 underline-offset-2 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-zinc-400 rounded"
-            onMouseEnter={() => setTooltipVisible(true)}
-            onMouseLeave={() => setTooltipVisible(false)}
-            onFocus={() => setTooltipVisible(true)}
-            onBlur={() => setTooltipVisible(false)}
-          >
-            Details
-          </button>
-
-          {tooltipVisible && (
-            <div
-              id={descId}
-              role="tooltip"
-              className="absolute right-0 z-50 mt-1 w-56 rounded-lg border border-zinc-200 bg-white px-3 py-2 shadow-lg dark:border-zinc-700 dark:bg-zinc-800 text-xs text-zinc-700 dark:text-zinc-300 space-y-1"
-            >
-              <div className="flex justify-between">
-                <span className="text-zinc-500">Current TVL</span>
-                <span className="font-mono font-semibold">{formatTokens(total_assets)}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-zinc-500">Cap</span>
-                <span className="font-mono font-semibold">{formatTokens(tvl_cap)}</span>
-              </div>
-              <div className="flex justify-between border-t border-zinc-100 dark:border-zinc-700 pt-1">
-                <span className="text-zinc-500">Remaining</span>
-                <span className={`font-mono font-semibold ${tierTextStyles[tier]}`}>
-                  {formatTokens(remaining)}
-                </span>
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Label above bar */}
-      <p className={`text-sm font-semibold mb-1 ${tierTextStyles[tier]}`}>
-        Vault Capacity: {pctDisplay}% full
+    <section aria-label="Vault capacity" className="min-w-0 rounded-xl border border-zinc-200 p-4 [overflow-wrap:anywhere] dark:border-zinc-700">
+      <p className={`mb-2 text-sm font-semibold ${tierTextStyles[tier]}`}>
+        Vault capacity · {summary}
       </p>
-
-      {/* Accessible progress bar */}
       <div
-        className="relative h-3 w-full overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-700"
-        aria-hidden="true"
+        role="progressbar"
+        aria-label="Vault capacity used"
+        aria-valuenow={pct}
+        aria-valuetext={`${summary}. ${details}`}
+        className="h-3 overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-700"
       >
-        <div
-          className={`h-full rounded-full transition-all duration-500 ${tierStyles[tier]}`}
-          style={{ width: `${pct}%` }}
-        />
+        <div className={`h-full rounded-full ${tierStyles[tier]}`} style={{ width: `${pct}%` }} />
       </div>
-
-      {/* Semantic <progress> for screen readers */}
-      <progress
-        className="sr-only"
-        aria-labelledby={labelId}
-        aria-valuenow={Math.round(pct)}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        value={Math.round(pct)}
-        max={100}
-      >
-        {pctDisplay}% full
-      </progress>
-
-      {/* Sub-text */}
-      <p className="mt-1 text-xs text-zinc-400">
-        {formatTokens(remaining)} remaining of {formatTokens(tvl_cap)} cap
-      </p>
+      <p className="mt-2 text-sm tabular-nums">{details}</p>
+      <p className="text-xs text-zinc-600 dark:text-zinc-300">Deposited · {formatTokens(used)} {unit}</p>
     </section>
   );
 }

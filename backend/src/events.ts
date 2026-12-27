@@ -383,6 +383,13 @@ export function startParameterChangedListener(options: ListenerOptions): {
  * });
  * ```
  */
+function escapePrometheusLabelValue(value: string): string {
+  return value
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/\n/g, "\\n");
+}
+
 export function getParameterChangeMetrics(): string {
   const lines: string[] = [
     "# HELP aura_vault_parameter_changes_total Total number of parameter_changed events indexed.",
@@ -390,12 +397,17 @@ export function getParameterChangeMetrics(): string {
     `aura_vault_parameter_changes_total ${parameterChangesTotal}`,
   ];
 
-  for (const [name, count] of Object.entries(parameterChangesByName)) {
+  const byNameEntries = Object.entries(parameterChangesByName);
+  if (byNameEntries.length > 0) {
     lines.push(
-      `# HELP aura_vault_parameter_changes_by_name_total Events per parameter name.`,
-      `# TYPE aura_vault_parameter_changes_by_name_total counter`,
-      `aura_vault_parameter_changes_by_name_total{param="${name}"} ${count}`,
+      "# HELP aura_vault_parameter_changes_by_name_total Events per parameter name.",
+      "# TYPE aura_vault_parameter_changes_by_name_total counter",
     );
+    for (const [name, count] of byNameEntries) {
+      lines.push(
+        `aura_vault_parameter_changes_by_name_total{param="${escapePrometheusLabelValue(name)}"} ${count}`,
+      );
+    }
   }
 
   return lines.join("\n") + "\n";

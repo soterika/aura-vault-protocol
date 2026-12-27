@@ -119,12 +119,14 @@ impl VaultMigrator {
     ///
     /// # Parameters
     ///
+    /// - `admin` — The administrator account authorizing initialization.
     /// - `old_vault` — Contract address of the vault users are migrating
     ///   **from**. Must differ from `new_vault`.
     /// - `new_vault` — Contract address of the vault users are migrating
     ///   **to**.
     /// - `expiry_timestamp` — Unix timestamp (ledger seconds) after which
-    ///   `migrate` will be rejected. Pass
+    ///   `migrate` will be rejected. Must be strictly greater than
+    ///   `env.ledger().timestamp()`. Pass
     ///   `env.ledger().timestamp() + MIGRATION_WINDOW_SECS` for a 30-day
     ///   window from deployment time.
     ///
@@ -132,17 +134,24 @@ impl VaultMigrator {
     ///
     /// - [`MigrationError::AlreadyInitialized`] — called more than once.
     /// - [`MigrationError::InvalidAddress`] — `old_vault == new_vault`.
+    /// - [`MigrationError::Expired`] — `expiry_timestamp <= env.ledger().timestamp()`.
     pub fn initialize(
         env: Env,
+        admin: Address,
         old_vault: Address,
         new_vault: Address,
         expiry_timestamp: u64,
     ) -> Result<(), MigrationError> {
+        admin.require_auth();
+
         if env.storage().instance().has(&DataKey::Initialized) {
             return Err(MigrationError::AlreadyInitialized);
         }
         if old_vault == new_vault {
             return Err(MigrationError::InvalidAddress);
+        }
+        if expiry_timestamp <= env.ledger().timestamp() {
+            return Err(MigrationError::Expired);
         }
 
         env.storage().instance().set(&DataKey::OldVault, &old_vault);
@@ -226,6 +235,10 @@ impl VaultMigrator {
             return Err(MigrationError::ZeroShares);
         }
 
+        if min_underlying_out < 0 || min_new_shares_out < 0 {
+            return Err(MigrationError::SlippageExceeded);
+        }
+
         let old_vault: Address = env
             .storage()
             .instance()
@@ -248,10 +261,10 @@ impl VaultMigrator {
         let underlying_out = old_client.withdraw(&user, &user_shares);
 
         // Slippage check — leg 1
-        if min_underlying_out > 0 {
-            if underlying_out < min_underlying_out {
-                return Err(MigrationError::SlippageExceeded);
-            }
+        if underlying_out <= 0
+            || (min_underlying_out > 0 && underlying_out < min_underlying_out)
+        {
+            return Err(MigrationError::SlippageExceeded);
         }
 
         // ---- Leg 2: Deposit into new vault ----------------------------------
@@ -263,10 +276,10 @@ impl VaultMigrator {
         let new_shares = new_client.deposit(&user, &underlying_out);
 
         // Slippage check — leg 2
-        if min_new_shares_out > 0 {
-            if new_shares < min_new_shares_out {
-                return Err(MigrationError::SlippageExceeded);
-            }
+        if new_shares <= 0
+            || (min_new_shares_out > 0 && new_shares < min_new_shares_out)
+        {
+            return Err(MigrationError::SlippageExceeded);
         }
 
         // ---- Emit Migrated event -------------------------------------------

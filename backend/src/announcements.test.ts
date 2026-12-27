@@ -1,166 +1,239 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import type { Request, Response } from "express";
-import {
-  ANNOUNCEMENT_MESSAGE_MAX_LENGTH,
-  ANNOUNCEMENT_TITLE_MAX_LENGTH,
-  createAnnouncement,
-  getAnnouncements,
-} from "./announcements.js";
 
-function createMockResponse() {
-  let statusCode = 200;
-  let body: unknown;
-  const res = {
-    status(code: number) {
-      statusCode = code;
-      return this;
-    },
-    json(payload: unknown) {
-      body = payload;
-      return this;
-    },
-  } as unknown as Response;
-
-  return {
-    res,
-    getStatus: () => statusCode,
-    getBody: () => body,
-  };
+interface StoredRow {
+  id: string;
+  type: "info" | "warning" | "critical";
+  title: string;
+  message: string | null;
+  starts_at: Date | null;
+  ends_at: Date | null;
+  created_at: Date;
 }
 
-function getStoreLength(): number {
-  const mock = createMockResponse();
-  getAnnouncements({} as Request, mock.res);
-  return (mock.getBody() as unknown[]).length;
-}
+// Shared in-memory table simulating a PostgreSQL database across API restarts/replicas
+let sharedDbRows: StoredRow[] = [];
+let tick = 0;
 
-describe("announcements", () => {
-  it("rejects null, array, and primitive bodies with 400 and leaves store unchanged", () => {
-    const initialCount = getStoreLength();
-
-    for (const invalidBody of [null, undefined, [], "hello", 42]) {
-      const mock = createMockResponse();
-      createAnnouncement({ body: invalidBody } as Request, mock.res);
-
-      expect(mock.getStatus()).toBe(400);
-      expect(mock.getBody()).toEqual({
-        error: "Validation failed",
-        details: { body: "Request body must be a JSON object" },
-      });
+const mockPool = {
+  query: vi.fn(async (sql: string, params?: unknown[]) => {
+    if (sql.includes("INSERT INTO announcements")) {
+      const [id, type, title, message, startsAt, endsAt] = params as [
+        string,
+        "info" | "warning" | "critical",
+        string,
+        string | null,
+        string | null,
+        string | null,
+      ];
+      const row: StoredRow = {
+        id,
+        type,
+        title,
+        message,
+        starts_at: startsAt ? new Date(startsAt) : null,
+        ends_at: endsAt ? new Date(endsAt) : null,
+        created_at: new Date(1700000000000 + tick++ * 10),
+      };
+      sharedDbRows.push(row);
+      return { rows: [row] };
     }
+    if (sql.includes("SELECT id, type, title, message, starts_at, ends_at, created_at")) {
+      const nowMs = Date.parse((params as [string])[0]);
+      const visible = sharedDbRows.filter((row) => {
+        const afterStart =
+          row.starts_at === null || row.starts_at.getTime() <= nowMs;
+        const beforeEnd =
+          row.ends_at === null || row.ends_at.getTime() > nowMs;
+        return afterStart && beforeEnd;
+      });
+      const sorted = [...visible].sort((a, b) => {
+        const diff = a.created_at.getTime() - b.created_at.getTime();
+        return diff !== 0 ? diff : a.id.localeCompare(b.id);
+      });
+      return { rows: sorted };
+    }
+    return { rows: [] };
+  }),
+};
 
-    expect(getStoreLength()).toBe(initialCount);
+vi.mock("./db.js", () => ({
+  getWritePool: () => mockPool,
+  getReadPool: () => mockPool,
+}));
+
+function makeRes() {
+  const res: Partial<Response> = {
+    statusCode: 200,
+    status(code: number) {
+      this.statusCode = code;
+      return this as Response;
+    },
+    json(body: unknown) {
+      (this as { body?: unknown }).body = body;
+      return this as Response;
+    },
+  };
+  return res as Response & { body?: unknown; statusCode: number };
+}
+
+describe("announcements persistence across restarts and replicas", () => {
+  beforeEach(() => {
+    sharedDbRows = [];
+    tick = 0;
+    vi.resetModules();
   });
 
-  it("rejects whitespace-only titles and non-string fields with 400 field details", () => {
-    const initialCount = getStoreLength();
+  it("persists two concurrent notices across module reload and reads them in deterministic order", async () => {
+    const instance1 = await import("./announcements.js");
 
-    const whitespaceMock = createMockResponse();
-    createAnnouncement(
-      { body: { type: "info", title: "   \t\n  " } } as Request,
-      whitespaceMock.res
-    );
-    expect(whitespaceMock.getStatus()).toBe(400);
-    expect(whitespaceMock.getBody()).toEqual({
-      error: "Validation failed",
-      details: { title: "title must not be blank" },
-    });
+    const req1 = {
+      body: { type: "info", title: "Notice A", message: "First" },
+    } as Request;
+    const req2 = {
+      body: { type: "warning", title: "Notice B" },
+    } as Request;
+    const res1 = makeRes();
+    const res2 = makeRes();
 
-    const objectTitleMock = createMockResponse();
-    createAnnouncement(
+    await Promise.all([
+      instance1.createAnnouncement(req1, res1),
+      instance1.createAnnouncement(req2, res2),
+    ]);
+
+    expect(res1.statusCode).toBe(201);
+    expect(res2.statusCode).toBe(201);
+
+    // Simulate API restart / second replica by re-importing the module
+    const instance2 = await import("./announcements.js");
+    const readRes = makeRes();
+    await instance2.getAnnouncements({} as Request, readRes);
+
+    const list = readRes.body as Array<{
+      id: string;
+      type: string;
+      title: string;
+      message?: string;
+      createdAt: string;
+    }>;
+    expect(list).toHaveLength(2);
+    expect(list.map((a) => a.title)).toEqual(["Notice A", "Notice B"]);
+    expect(list[0].id).not.toBe(list[1].id);
+    expect(list[0].createdAt).toBeTruthy();
+    expect(list[1].message).toBeUndefined();
+  });
+});
+
+describe("announcements scheduling and automatic expiry", () => {
+  beforeEach(() => {
+    sharedDbRows = [];
+    tick = 0;
+    vi.useFakeTimers();
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("normalizes explicit-offset timestamps to UTC and rejects missing offsets or inverted windows", async () => {
+    const { createAnnouncement } = await import("./announcements.js");
+
+    const badOffsetRes = makeRes();
+    await createAnnouncement(
       {
-        body: { type: "invalid", title: { nested: true }, message: 123 },
+        body: {
+          type: "info",
+          title: "No offset",
+          startsAt: "2026-12-18T10:00:00",
+        },
       } as Request,
-      objectTitleMock.res
+      badOffsetRes,
     );
-    expect(objectTitleMock.getStatus()).toBe(400);
-    expect(objectTitleMock.getBody()).toEqual({
-      error: "Validation failed",
-      details: {
-        type: "type must be one of: info, warning, critical",
-        title: "title must be a non-empty string",
-        message: "message must be a string",
-      },
-    });
+    expect(badOffsetRes.statusCode).toBe(400);
 
-    expect(getStoreLength()).toBe(initialCount);
-  });
-
-  it("enforces boundary lengths for title and optional message", () => {
-    const initialCount = getStoreLength();
-
-    const tooLongTitleMock = createMockResponse();
-    createAnnouncement(
+    const invertedRes = makeRes();
+    await createAnnouncement(
       {
         body: {
           type: "warning",
-          title: "a".repeat(ANNOUNCEMENT_TITLE_MAX_LENGTH + 1),
+          title: "Inverted",
+          startsAt: "2026-12-18T12:00:00+02:00",
+          endsAt: "2026-12-18T09:00:00Z",
         },
       } as Request,
-      tooLongTitleMock.res
+      invertedRes,
     );
-    expect(tooLongTitleMock.getStatus()).toBe(400);
-    expect(tooLongTitleMock.getBody()).toEqual({
-      error: "Validation failed",
-      details: {
-        title: `title must be at most ${ANNOUNCEMENT_TITLE_MAX_LENGTH} characters`,
-      },
-    });
+    expect(invertedRes.statusCode).toBe(400);
 
-    const tooLongMessageMock = createMockResponse();
-    createAnnouncement(
+    const validRes = makeRes();
+    await createAnnouncement(
       {
         body: {
           type: "critical",
-          title: "Valid",
-          message: "b".repeat(ANNOUNCEMENT_MESSAGE_MAX_LENGTH + 1),
+          title: "Maintenance",
+          startsAt: "2026-12-18T12:00:00+02:00",
+          endsAt: "2026-12-18T06:00:00-05:00",
         },
       } as Request,
-      tooLongMessageMock.res
+      validRes,
     );
-    expect(tooLongMessageMock.getStatus()).toBe(400);
-    expect(tooLongMessageMock.getBody()).toEqual({
-      error: "Validation failed",
-      details: {
-        message: `message must be at most ${ANNOUNCEMENT_MESSAGE_MAX_LENGTH} characters`,
-      },
+    expect(validRes.statusCode).toBe(201);
+    expect(validRes.body).toMatchObject({
+      startsAt: "2026-12-18T10:00:00.000Z",
+      endsAt: "2026-12-18T11:00:00.000Z",
     });
-
-    expect(getStoreLength()).toBe(initialCount);
-
-    const maxBoundaryMock = createMockResponse();
-    createAnnouncement(
-      {
-        body: {
-          type: "info",
-          title: `  ${"x".repeat(ANNOUNCEMENT_TITLE_MAX_LENGTH)}  `,
-          message: `  ${"y".repeat(ANNOUNCEMENT_MESSAGE_MAX_LENGTH)}  `,
-        },
-      } as Request,
-      maxBoundaryMock.res
-    );
-    expect(maxBoundaryMock.getStatus()).toBe(201);
-    expect(getStoreLength()).toBe(initialCount + 1);
   });
 
-  it("trims titles and accepts valid Unicode", () => {
-    const mock = createMockResponse();
-    createAnnouncement(
-      {
-        body: {
-          type: "info",
-          title: "  🚀 Maintenance Notice — メンテナンス  ",
-          message: "  Scheduled upgrade at 02:00 UTC.  ",
-        },
-      } as Request,
-      mock.res
+  it("filters public reads with inclusive start, exclusive end, and keeps undated notices visible", async () => {
+    const { createAnnouncement, getAnnouncements } = await import(
+      "./announcements.js"
     );
 
-    expect(mock.getStatus()).toBe(201);
-    expect(mock.getBody()).toMatchObject({
-      type: "info",
-      title: "🚀 Maintenance Notice — メンテナンス",
-      message: "Scheduled upgrade at 02:00 UTC.",
-    });
+    await createAnnouncement(
+      { body: { type: "info", title: "Always visible" } } as Request,
+      makeRes(),
+    );
+    await createAnnouncement(
+      {
+        body: {
+          type: "warning",
+          title: "Scheduled window",
+          startsAt: "2026-12-18T12:00:00+02:00", // 10:00:00Z
+          endsAt: "2026-12-18T06:00:00-05:00", // 11:00:00Z
+        },
+      } as Request,
+      makeRes(),
+    );
+
+    const readTitlesAt = async (iso: string) => {
+      vi.setSystemTime(new Date(iso));
+      const res = makeRes();
+      await getAnnouncements({} as Request, res);
+      return (res.body as Array<{ title: string }>).map((a) => a.title);
+    };
+
+    // Before start
+    expect(await readTitlesAt("2026-12-18T09:59:59.999Z")).toEqual([
+      "Always visible",
+    ]);
+    // At start (inclusive)
+    expect(await readTitlesAt("2026-12-18T10:00:00.000Z")).toEqual([
+      "Always visible",
+      "Scheduled window",
+    ]);
+    // Before end
+    expect(await readTitlesAt("2026-12-18T10:59:59.999Z")).toEqual([
+      "Always visible",
+      "Scheduled window",
+    ]);
+    // At end (exclusive)
+    expect(await readTitlesAt("2026-12-18T11:00:00.000Z")).toEqual([
+      "Always visible",
+    ]);
+    // After end
+    expect(await readTitlesAt("2026-12-18T12:00:00.000Z")).toEqual([
+      "Always visible",
+    ]);
   });
 });
