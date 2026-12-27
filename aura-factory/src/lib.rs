@@ -12,8 +12,9 @@ mod test;
 use soroban_sdk::{contract, contractimpl, token, Address, Env, Symbol, Vec};
 
 use storage::{
-    bump_instance, get_admin, get_deployment_fee, get_registry, is_token_whitelisted,
-    push_registry, registry_contains, set_admin, set_deployment_fee as storage_set_fee,
+    bump_instance, get_admin, get_deployment_fee, get_fee_token as storage_get_fee_token,
+    get_registry, is_token_whitelisted, push_registry, registry_contains, set_admin,
+    set_deployment_fee as storage_set_fee, set_fee_token as storage_set_fee_token,
     set_token_whitelisted,
 };
 
@@ -128,6 +129,72 @@ impl AuraFactory {
     }
 
     // -----------------------------------------------------------------------
+    // set_fee_token
+    // -----------------------------------------------------------------------
+
+    /// Configure the SEP-41 token used to pay deployment fees.  Admin only.
+    pub fn set_fee_token(
+        env: Env,
+        admin: Address,
+        fee_token: Address,
+    ) -> Result<(), FactoryError> {
+        admin.require_auth();
+
+        let stored_admin = get_admin(&env).ok_or(FactoryError::NotInitialized)?;
+        if stored_admin != admin {
+            return Err(FactoryError::Unauthorized);
+        }
+
+        storage_set_fee_token(&env, &fee_token);
+        bump_instance(&env);
+
+        env.events().publish(
+            (Symbol::new(&env, "fee_token_updated"),),
+            fee_token,
+        );
+
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // withdraw_fees
+    // -----------------------------------------------------------------------
+
+    /// Transfer accumulated deployment fees from the factory to `recipient`.
+    /// Admin only.
+    pub fn withdraw_fees(
+        env: Env,
+        admin: Address,
+        recipient: Address,
+    ) -> Result<i128, FactoryError> {
+        admin.require_auth();
+
+        let stored_admin = get_admin(&env).ok_or(FactoryError::NotInitialized)?;
+        if stored_admin != admin {
+            return Err(FactoryError::Unauthorized);
+        }
+
+        let fee_token =
+            storage_get_fee_token(&env).ok_or(FactoryError::FeeTokenNotConfigured)?;
+        let token_client = token::Client::new(&env, &fee_token);
+        let contract_addr = env.current_contract_address();
+        let balance = token_client.balance(&contract_addr);
+
+        if balance > 0 {
+            token_client.transfer(&contract_addr, &recipient, &balance);
+        }
+
+        bump_instance(&env);
+
+        env.events().publish(
+            (Symbol::new(&env, "fees_withdrawn"),),
+            (recipient, fee_token, balance),
+        );
+
+        Ok(balance)
+    }
+
+    // -----------------------------------------------------------------------
     // deploy_vault
     // -----------------------------------------------------------------------
 
@@ -161,13 +228,10 @@ impl AuraFactory {
         // Deployment fee collection.
         let fee = get_deployment_fee(&env);
         if fee > 0 {
-            // The native XLM token on Soroban is accessible via the
-            // soroban_sdk::token interface with the contract's own address.
-            // We use the env's current contract address as the recipient so
-            // fees accumulate in the factory.
-            let native_token = token::Client::new(&env, &env.current_contract_address());
-            // Verify the caller has authorised a transfer of at least `fee`.
-            native_token.transfer(&caller, &env.current_contract_address(), &fee);
+            let fee_token =
+                storage_get_fee_token(&env).ok_or(FactoryError::FeeTokenNotConfigured)?;
+            let token_client = token::Client::new(&env, &fee_token);
+            token_client.transfer(&caller, &env.current_contract_address(), &fee);
         }
 
         // Record the vault.
@@ -238,5 +302,10 @@ impl AuraFactory {
     /// Whether the given token is whitelisted.
     pub fn is_token_whitelisted(env: Env, token: Address) -> bool {
         is_token_whitelisted(&env, &token)
+    }
+
+    /// Configured SEP-41 fee token address, if any.
+    pub fn get_fee_token(env: Env) -> Option<Address> {
+        storage_get_fee_token(&env)
     }
 }

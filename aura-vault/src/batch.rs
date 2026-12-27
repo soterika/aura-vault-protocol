@@ -132,3 +132,70 @@ pub fn withdraw(env: &Env, caller: &Address, shares: Vec<i128>) -> Result<Vec<i1
     );
     Ok(redeemed)
 }
+
+#[cfg(test)]
+mod withdrawal_rollback {
+    use super::*;
+    use crate::{AuraVault, AuraVaultClient};
+    use soroban_sdk::{testutils::{Address as _, Events}, vec};
+
+    #[test]
+    fn final_item_and_exact_exhaustion() {
+        for (last, expected) in [
+            (501, VaultError::InsufficientShares),
+            (0, VaultError::ZeroAmount),
+        ] {
+            let env = Env::default();
+            env.mock_all_auths();
+            let admin = Address::generate(&env);
+            let user = Address::generate(&env);
+            let token_id = env.register_stellar_asset_contract_v2(admin.clone()).address();
+            let token = token::Client::new(&env, &token_id);
+            let id = env.register(AuraVault, ());
+            let vault = AuraVaultClient::new(&env, &id);
+            vault.initialize(&admin, &token_id, &Vec::new(&env), &7);
+            vault.set_fees(&admin, &0, &0);
+            token::StellarAssetClient::new(&env, &token_id).mint(&user, &12_000);
+            // Leave another holder in the vault so a one-share excess
+            // violates only the caller's balance, not global liquidity.
+            vault.batch_deposit(&user, &vec![&env, (user.clone(), 10_000), (admin.clone(), 2_000)]);
+
+            let state = || {
+                (
+                    token.balance(&user),
+                    token.balance(&id),
+                    vault.balance_of(&user),
+                    vault.balance_of(&admin),
+                    vault.total_shares(),
+                    vault.total_assets(),
+                    vault.total_fees_collected(),
+                    env.as_contract(&id, || {
+                        (
+                            get_total_deposited(&env),
+                            storage::get_user_checkpoint(&env, &user),
+                            storage::get_user_pending_yield(&env, &user),
+                        )
+                    }),
+                )
+            };
+            // The SDK excludes failed-call diagnostics from committed events.
+            let events = || env.events().all().filter_by_contract(&id);
+            let before = state();
+            let committed = events();
+            let result = vault.try_batch_withdraw(&user, &vec![&env, 4_000, 5_500, last]);
+            assert_eq!(result, Err(Ok(expected)));
+            assert_eq!(events(), committed);
+            assert_eq!(state(), before);
+
+            let exact = vec![&env, 4_000, 5_500, 500];
+            assert_eq!(vault.batch_withdraw(&user, &exact), exact);
+            assert_eq!(events().events().len(), committed.events().len() + 1);
+            assert_eq!(vault.balance_of(&user), 0);
+            assert_eq!(vault.balance_of(&admin), 2_000);
+            assert_eq!(vault.total_shares(), 2_000);
+            assert_eq!(vault.total_assets(), 2_000);
+            assert_eq!(token.balance(&id), 2_000);
+            assert_eq!(token.balance(&user), 10_000);
+        }
+    }
+}
