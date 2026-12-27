@@ -75,8 +75,8 @@ jobs:
             echo "- Vault Wasm: ${{ steps.vault.outcome }}"
             echo "- Migration Wasm: ${{ steps.migration.outcome }}"
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Open issue when build fails
-        if: failure() && github.event_name == 'schedule'
+      - name: Update nightly incident
+        if: ${{ !cancelled() && github.event_name == 'schedule' }}
         uses: actions/github-script@v7
         with:
           script: |
