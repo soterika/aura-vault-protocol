@@ -1161,54 +1161,20 @@ paths:
               schema:
                 type: object
                 properties:
-                  valid: { type: boolean }
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    type: object
+                    properties:
+                      valid: { type: boolean }
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
 
-  /api/webhooks/test:
-    post:
-      tags: [Webhooks]
-      summary: Send a test webhook delivery
-      description: |
-        Triggers a synthetic event delivery to a registered webhook endpoint so
-        that consumers can verify their receiver.  Requires authentication.
-      operationId: testWebhook
-      security:
-        - BearerAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: true
-              required: [endpointId]
-              properties:
-                endpointId: { type: string, format: uuid }
-                eventType:
-                  $ref: "#/components/schemas/EventType"
-                payload:
-                  type: object
-                  additionalProperties: true
-      responses:
-        "200":
-          description: Test delivery result
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: true
-                properties:
-                  delivered: { type: boolean }
-                  statusCode: { type: integer, nullable: true }
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "404":
-          $ref: "#/components/responses/NotFound"
+  # /api/webhooks/test was removed — this route does not exist in the backend.
+  # Use POST /api/webhooks/verify to validate HMAC signatures during development.
 
   # ---------------------------------------------------------------------------
   # Email

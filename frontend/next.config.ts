@@ -55,6 +55,34 @@ const nextConfig: NextConfig = {
   turbopack: {
     resolveAlias: { "next-intl/config": "./src/i18n/request.ts" },
   },
+  webpack(config, { isServer }) {
+    if (!isServer && config.optimization?.splitChunks) {
+      config.optimization.splitChunks = {
+        ...config.optimization.splitChunks,
+        chunks: "all",
+        maxInitialRequests: 25,
+        minSize: 20_000,
+        cacheGroups: {
+          ...(typeof config.optimization.splitChunks === "object"
+            ? config.optimization.splitChunks.cacheGroups
+            : {}),
+          charts: {
+            test: /[\\/]node_modules[\\/](recharts|d3-.*|lightweight-charts)[\\/]/,
+            name: "charts",
+            chunks: "async",
+            priority: 30,
+          },
+          wallet: {
+            test: /[\\/]node_modules[\\/](@stellar|@creit\.tech)[\\/]/,
+            name: "wallet-sdk",
+            chunks: "async",
+            priority: 25,
+          },
+        },
+      };
+    }
+    return config;
+  },
 };
 
 export default withSentryConfig(withBundleAnalyzer(withNextIntl(nextConfig)), {

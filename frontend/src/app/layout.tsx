@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Suspense } from "react";
 import Image from "next/image";
 import { Geist, Geist_Mono } from "next/font/google";
@@ -22,6 +22,8 @@ import { FreighterNetworkBanner, FreighterNetworkProvider } from "@/components/F
 import { NetworkStatusBanner } from "@/components/NetworkStatusBanner";
 import { OnboardingProvider } from "@/components/OnboardingChecklist";
 import "./globals.css";
+
+export const viewport: Viewport = { viewportFit: "cover", interactiveWidget: "resizes-content" };
 
 export const metadata: Metadata = {
   title: "Aura Vault Protocol",
@@ -65,7 +67,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
                       <ThemeToggle />
                     </div>
                   </header>
-                  <main className="flex flex-1 flex-col pb-16 md:pb-0">{children}</main>
+                  <main className="flex flex-1 flex-col mobile-page-content">{children}</main>
                   <MobileBottomNav />
                   <ServiceWorkerRegistration />
                 </FreighterNetworkProvider>

@@ -28,7 +28,7 @@ The webhook system is implemented in `backend/src/webhook.ts` and mounted at `/a
 1. A vault operation fires on the Soroban contract (deposit, withdraw, harvest, etc.).
 2. The backend indexer picks up the on-chain event and calls `dispatchEvent()`.
 3. The system delivers a signed HTTP POST to every registered endpoint that subscribes to that event type.
-4. Failed deliveries are retried with exponential backoff for up to 24 hours.
+4. Failed deliveries are retried with exponential backoff for up to 5 attempts (see [§6](#6-retry-behaviour-and-idempotency)).
 
 **Request headers sent with every delivery**
 
@@ -47,6 +47,7 @@ The webhook system is implemented in `backend/src/webhook.ts` and mounted at `/a
 
 ```http
 POST /api/webhooks
+Authorization: Bearer <your-token>
 Content-Type: application/json
 
 {
@@ -66,14 +67,21 @@ Content-Type: application/json
 
 ```json
 {
-  "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  "url": "https://your-server.example.com/webhooks/aura",
-  "events": ["deposit", "withdraw", "harvest"],
-  "createdAt": "2026-08-28T16:30:00.000Z"
+  "success": true,
+  "data": {
+    "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+    "url": "https://your-server.example.com/webhooks/aura",
+    "event_types": ["deposit", "withdraw", "harvest"],
+    "consecutive_failures": 0,
+    "created_at": "2026-08-28T16:30:00.000Z",
+    "updated_at": "2026-08-28T16:30:00.000Z"
+  }
 }
 ```
 
-The `id` returned is your endpoint ID — save it to manage or delete the endpoint later.
+The `id` returned inside `data` is your endpoint ID — save it to manage or delete the endpoint later.
+
+> **Authentication:** All webhook management endpoints require an `Authorization: Bearer <token>` header.
 
 ---
 
@@ -97,12 +105,14 @@ Every webhook payload has the following envelope:
 
 ```json
 {
-  "id": "<event-uuid>",
+  "id": "<delivery-uuid>",
   "type": "<event-type>",
   "payload": { ... },
-  "createdAt": "<ISO-8601 timestamp>"
+  "created_at": "<ISO-8601 timestamp>"
 }
 ```
+
+> **Idempotency:** `body.id` matches the `X-Aura-Delivery` header value. Use `body.id` as your idempotency key — it is a stable UUID per delivery attempt. For deduplication across retries of the same underlying event, use a stable identifier from the payload (such as `payload.txHash`).
 
 ### `deposit`
 
@@ -113,13 +123,13 @@ Every webhook payload has the following envelope:
   "payload": {
     "caller": "GABC1234EXAMPLESTELLARADDRESS567890XYZXYZ",
     "amount": 1000000,
-    "sharesMinted": 987654,
-    "totalAssetsAfter": 52000000,
-    "totalSharesAfter": 51342876,
-    "txHash": "7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b",
+    "shares_minted": 987654,
+    "total_assets_after": 52000000,
+    "total_shares_after": 51342876,
+    "tx_hash": "7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b",
     "ledger": 1234567
   },
-  "createdAt": "2026-08-28T16:30:00.000Z"
+  "created_at": "2026-08-28T16:30:00.000Z"
 }
 ```
 
@@ -127,10 +137,10 @@ Every webhook payload has the following envelope:
 |-------|------|-------------|
 | `caller` | string | Stellar address of the depositor |
 | `amount` | number | Underlying tokens deposited (raw integer, 7 decimal places) |
-| `sharesMinted` | number | Vault shares issued to the caller |
-| `totalAssetsAfter` | number | Total underlying tokens in the vault after this deposit |
-| `totalSharesAfter` | number | Total shares outstanding after this deposit |
-| `txHash` | string | Stellar transaction hash |
+| `shares_minted` | number | Vault shares issued to the caller |
+| `total_assets_after` | number | Total underlying tokens in the vault after this deposit |
+| `total_shares_after` | number | Total shares outstanding after this deposit |
+| `tx_hash` | string | Stellar transaction hash |
 | `ledger` | number | Ledger sequence number |
 
 ### `withdraw`
@@ -141,24 +151,24 @@ Every webhook payload has the following envelope:
   "type": "withdraw",
   "payload": {
     "caller": "GABC1234EXAMPLESTELLARADDRESS567890XYZXYZ",
-    "sharesBurned": 500000,
-    "tokensRedeemed": 510234,
-    "totalAssetsAfter": 51489766,
-    "totalSharesAfter": 50842876,
-    "txHash": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b",
+    "shares_burned": 500000,
+    "tokens_redeemed": 510234,
+    "total_assets_after": 51489766,
+    "total_shares_after": 50842876,
+    "tx_hash": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b",
     "ledger": 1234568
   },
-  "createdAt": "2026-08-28T16:31:00.000Z"
+  "created_at": "2026-08-28T16:31:00.000Z"
 }
 ```
 
 | Field | Type | Description |
 |-------|------|-------------|
 | `caller` | string | Stellar address of the withdrawer |
-| `sharesBurned` | number | Shares redeemed and burned |
-| `tokensRedeemed` | number | Underlying tokens returned to caller (includes accrued yield) |
-| `totalAssetsAfter` | number | Vault total after withdrawal |
-| `totalSharesAfter` | number | Total shares outstanding after burn |
+| `shares_burned` | number | Shares redeemed and burned |
+| `tokens_redeemed` | number | Underlying tokens returned to caller (includes accrued yield) |
+| `total_assets_after` | number | Vault total after withdrawal |
+| `total_shares_after` | number | Total shares outstanding after burn |
 
 ### `harvest`
 
@@ -168,24 +178,24 @@ Every webhook payload has the following envelope:
   "type": "harvest",
   "payload": {
     "keeper": "GKEEPER1EXAMPLESTELLARADDRESS567890XYZXYZ",
-    "yieldAmount": 100000,
-    "totalAssetsAfter": 52100000,
-    "totalSharesUnchanged": 51342876,
-    "newExchangeRate": "1.014682",
-    "txHash": "3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d",
+    "yield_amount": 100000,
+    "total_assets_after": 52100000,
+    "total_shares_unchanged": 51342876,
+    "new_exchange_rate": "1.014682",
+    "tx_hash": "3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d",
     "ledger": 1234570
   },
-  "createdAt": "2026-08-28T16:32:00.000Z"
+  "created_at": "2026-08-28T16:32:00.000Z"
 }
 ```
 
 | Field | Type | Description |
 |-------|------|-------------|
 | `keeper` | string | Address of the keeper that triggered the harvest |
-| `yieldAmount` | number | Yield tokens injected into the vault |
-| `totalAssetsAfter` | number | Vault total after yield injection |
-| `totalSharesUnchanged` | number | Total shares (harvest never mints new shares) |
-| `newExchangeRate` | string | Updated share-to-asset exchange rate (decimal string) |
+| `yield_amount` | number | Yield tokens injected into the vault |
+| `total_assets_after` | number | Vault total after yield injection |
+| `total_shares_unchanged` | number | Total shares (harvest never mints new shares) |
+| `new_exchange_rate` | string | Updated share-to-asset exchange rate (decimal string) |
 
 ### `pause`
 
@@ -195,11 +205,11 @@ Every webhook payload has the following envelope:
   "type": "pause",
   "payload": {
     "admin": "GADMIN1EXAMPLESTELLARADDRESS567890XYZXYZ",
-    "txHash": "5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f",
+    "tx_hash": "5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f",
     "ledger": 1234580,
     "reason": "Emergency pause — investigating anomalous balance"
   },
-  "createdAt": "2026-08-28T16:40:00.000Z"
+  "created_at": "2026-08-28T16:40:00.000Z"
 }
 ```
 
@@ -211,10 +221,10 @@ Every webhook payload has the following envelope:
   "type": "unpause",
   "payload": {
     "admin": "GADMIN1EXAMPLESTELLARADDRESS567890XYZXYZ",
-    "txHash": "7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b",
+    "tx_hash": "7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b",
     "ledger": 1234590
   },
-  "createdAt": "2026-08-28T17:00:00.000Z"
+  "created_at": "2026-08-28T17:00:00.000Z"
 }
 ```
 
@@ -227,22 +237,22 @@ Fires when the flash-loan balance guard detects that the vault's actual on-chain
   "id": "b3c4d5e6-f7a8-9b0c-1d2e-3f4a5b6c7d8e",
   "type": "suspicious",
   "payload": {
-    "observedBalance": 50000000,
-    "trackedBalance": 52000000,
+    "observed_balance": 50000000,
+    "tracked_balance": 52000000,
     "discrepancy": -2000000,
     "caller": "GATTACKER1EXAMPLESTELLARADDRESS567890",
-    "txHash": "9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d",
+    "tx_hash": "9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d",
     "ledger": 1234599
   },
-  "createdAt": "2026-08-28T17:05:00.000Z"
+  "created_at": "2026-08-28T17:05:00.000Z"
 }
 ```
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `observedBalance` | number | Actual token balance reported by the SEP-41 contract |
-| `trackedBalance` | number | Balance tracked in vault storage (`total_assets`) |
-| `discrepancy` | number | `observedBalance - trackedBalance` (negative = balance was drained) |
+| `observed_balance` | number | Actual token balance reported by the SEP-41 contract |
+| `tracked_balance` | number | Balance tracked in vault storage (`total_assets`) |
+| `discrepancy` | number | `observed_balance - tracked_balance` (negative = balance was drained) |
 | `caller` | string | Address that triggered the guarded operation |
 
 ---
@@ -287,6 +297,7 @@ app.post("/webhooks/aura", express.raw({ type: "application/json" }), (req, res)
   }
 
   const event = JSON.parse(req.body);
+  // event.id equals the X-Aura-Delivery header — use it as the idempotency key
   console.log("Received event:", event.type, event.id);
 
   // Acknowledge immediately; process asynchronously
@@ -433,35 +444,38 @@ func main() {
 
 ### Retry schedule
 
-When your endpoint returns a non-2xx status code or does not respond within 10 seconds, the system retries with exponential backoff:
+When your endpoint returns a non-2xx status code or does not respond within 10 seconds, the system retries with exponential backoff. There are a maximum of **5 attempts** (the initial attempt plus 4 retries):
 
 | Attempt | Delay after previous failure |
 |---------|------------------------------|
-| 1 | 10 seconds |
-| 2 | 30 seconds |
-| 3 | 1 minute |
-| 4 | 5 minutes |
-| 5 | 15 minutes |
-| 6 | 1 hour |
-| 7 | 3 hours |
-| 8 | 6 hours |
+| 1 (initial) | — |
+| 2 | 10 seconds |
+| 3 | 30 seconds |
+| 4 | 1 minute |
+| 5 | 5 minutes |
 
-After 8 attempts the delivery is marked `failed`. No further retries occur. The total retry window is **24 hours** from the original event creation time.
+After the 5th attempt, the delivery row is marked `failed` and no further retries occur.
+
+> **In-memory retry caveat:** Retries are scheduled with `setTimeout` in the Node.js process. If the backend restarts between attempts, pending retries that have not yet fired are lost. Persistent retry recovery relies on the delivery history API (`GET /api/webhooks/:id/deliveries`) and an external scheduler re-queuing rows with `status = 'pending'`.
+
+### Automatic endpoint removal
+
+An endpoint that accumulates **30 consecutive delivery failures** (`INACTIVE_THRESHOLD = 30`) is **permanently deleted** from the registry. There is no soft-disable or reactivation path — you must register a new endpoint. Monitor `consecutive_failures` via the delivery history API to catch endpoints approaching this threshold.
 
 ### Idempotency
 
-The same event may be delivered more than once (e.g., your endpoint timed out but still processed the request). Use the `X-Aura-Delivery` header — a unique UUID per delivery attempt — and the `event.id` — a stable UUID per event — to deduplicate:
+`body.id` in every delivered payload equals the `X-Aura-Delivery` header — it is a unique UUID generated for each delivery attempt. Use it as a short-term idempotency key to deduplicate concurrent deliveries:
 
 ```javascript
-// Use event.id as the idempotency key in your database
-const existing = await db.events.findOne({ externalId: event.id });
+// Use body.id (== X-Aura-Delivery) as the idempotency key
+const existing = await db.events.findOne({ deliveryId: event.id });
 if (existing) {
   return res.status(200).json({ received: true, duplicate: true });
 }
-await db.events.create({ externalId: event.id, type: event.type, ... });
+await db.events.create({ deliveryId: event.id, type: event.type, ... });
 ```
 
-**Do not use `X-Aura-Delivery` as the idempotency key** — a new `X-Aura-Delivery` UUID is generated for each delivery attempt of the same event. Use `event.id` instead.
+> **Note:** Because a new `id` / `X-Aura-Delivery` is generated for each retry of the same underlying vault event, using `body.id` deduplicates concurrent in-flight attempts of the same delivery but will not catch separate retries. For cross-retry deduplication, use a stable identifier from `event.payload` (such as `payload.tx_hash`).
 
 ### Handling delivery failures in your endpoint
 
@@ -475,13 +489,13 @@ Best practices to avoid triggering retries unnecessarily:
 
 ## 7. Rate Limiting
 
-The system enforces a rate limit of **100 deliveries per 60 seconds** per registered endpoint. If your endpoint is hit more than 100 times in a 60-second window, excess deliveries are queued and re-attempted after the window resets. They are not dropped.
+There is no built-in per-endpoint rate limit on webhook deliveries. The delivery system dispatches to every matching registered endpoint immediately when a vault event occurs.
 
-This limit exists to protect your endpoint from burst traffic during high vault activity (e.g., a whale deposit triggering many downstream notifications). If you expect higher throughput, contact the team to raise the limit.
+If you need to protect your own receiver from burst traffic (for example during a high-activity period), implement throttling or a queue on your side. Contact the team if you need to discuss high-throughput integration patterns.
 
 ---
 
-## 8. Test Endpoint for Development
+## 8. Testing Your Receiver
 
 ### Local testing with ngrok
 
@@ -497,6 +511,7 @@ ngrok http 8080
 
 # Register your ngrok URL as a webhook endpoint
 curl -X POST http://localhost:3001/api/webhooks \
+  -H "Authorization: Bearer <your-token>" \
   -H "Content-Type: application/json" \
   -d '{
     "url": "https://abc123.ngrok.io/webhooks/aura",
@@ -511,7 +526,7 @@ Test your receiver by POSTing a signed payload directly:
 
 ```bash
 # Compute the signature
-BODY='{"id":"test-event-id","type":"deposit","payload":{"caller":"GTEST...","amount":1000000,"sharesMinted":1000000},"createdAt":"2026-08-28T16:30:00.000Z"}'
+BODY='{"id":"test-delivery-id","type":"deposit","payload":{"caller":"GTEST...","amount":1000000,"shares_minted":1000000},"created_at":"2026-08-28T16:30:00.000Z"}'
 SECRET="dev-test-secret-minimum-32-bytes-long"
 SIG="sha256=$(echo -n "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | awk '{print $2}')"
 
@@ -523,9 +538,9 @@ curl -X POST http://localhost:8080/webhooks/aura \
   -d "$BODY"
 ```
 
-### Signature verification utility endpoint
+### Signature verification utility
 
-The backend exposes a utility endpoint to verify an HMAC signature without registering an endpoint:
+Use `POST /api/webhooks/verify` to check whether a given HMAC signature is valid for a body/secret pair. This is useful for debugging your receiver's verification logic without registering an endpoint or waiting for a real event.
 
 ```http
 POST /api/webhooks/verify
@@ -540,42 +555,52 @@ Content-Type: application/json
 
 Response:
 ```json
-{ "valid": true }
+{ "success": true, "data": { "valid": true } }
 ```
 
-This endpoint is intended for local development only. Do not expose it to the public internet in production.
+> **Note:** There is no `POST /api/webhooks/test` endpoint. Use the manual curl approach above or register an ngrok endpoint and trigger a real vault event on testnet to exercise end-to-end delivery.
 
 ---
 
 ## 9. Delivery Management API
 
+All endpoints require `Authorization: Bearer <token>`.
+
 ### List registered endpoints
 
 ```http
 GET /api/webhooks
+Authorization: Bearer <your-token>
 ```
 
 ```json
-[
-  {
-    "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-    "url": "https://your-server.example.com/webhooks/aura",
-    "events": ["deposit", "withdraw"],
-    "createdAt": "2026-08-28T16:30:00.000Z"
-  }
-]
+{
+  "success": true,
+  "data": [
+    {
+      "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+      "url": "https://your-server.example.com/webhooks/aura",
+      "event_types": ["deposit", "withdraw"],
+      "consecutive_failures": 0,
+      "created_at": "2026-08-28T16:30:00.000Z",
+      "updated_at": "2026-08-28T16:30:00.000Z"
+    }
+  ]
+}
 ```
 
 ### Get a specific endpoint
 
 ```http
 GET /api/webhooks/:id
+Authorization: Bearer <your-token>
 ```
 
 ### Update an endpoint
 
 ```http
 PATCH /api/webhooks/:id
+Authorization: Bearer <your-token>
 Content-Type: application/json
 
 {
@@ -588,6 +613,7 @@ Content-Type: application/json
 
 ```http
 DELETE /api/webhooks/:id
+Authorization: Bearer <your-token>
 ```
 
 Returns `204 No Content`.
@@ -596,33 +622,41 @@ Returns `204 No Content`.
 
 ```http
 GET /api/webhooks/:id/deliveries
+Authorization: Bearer <your-token>
 ```
 
 ```json
-[
-  {
-    "id": "d1e2f3a4-b5c6-7890-defg-hi1234567890",
-    "endpointId": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-    "eventId": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
-    "status": "success",
-    "attempts": 1,
-    "nextRetryAt": null,
-    "lastStatusCode": 200,
-    "createdAt": "2026-08-28T16:30:01.000Z",
-    "updatedAt": "2026-08-28T16:30:01.452Z"
-  },
-  {
-    "id": "e2f3a4b5-c6d7-8901-efgh-ij2345678901",
-    "endpointId": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-    "eventId": "550e8400-e29b-41d4-a716-446655440000",
-    "status": "pending",
-    "attempts": 2,
-    "nextRetryAt": "2026-08-28T16:35:00.000Z",
-    "lastStatusCode": 503,
-    "createdAt": "2026-08-28T16:31:00.000Z",
-    "updatedAt": "2026-08-28T16:31:31.000Z"
-  }
-]
+{
+  "success": true,
+  "data": [
+    {
+      "id": "d1e2f3a4-b5c6-7890-defg-hi1234567890",
+      "webhook_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+      "event_id": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+      "event_type": "deposit",
+      "status": "success",
+      "attempts": 1,
+      "last_status_code": 200,
+      "last_error": null,
+      "next_retry_at": null,
+      "created_at": "2026-08-28T16:30:01.000Z",
+      "updated_at": "2026-08-28T16:30:01.452Z"
+    },
+    {
+      "id": "e2f3a4b5-c6d7-8901-efgh-ij2345678901",
+      "webhook_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+      "event_id": "550e8400-e29b-41d4-a716-446655440000",
+      "event_type": "withdraw",
+      "status": "pending",
+      "attempts": 2,
+      "last_status_code": 503,
+      "last_error": "HTTP 503",
+      "next_retry_at": "2026-08-28T16:35:00.000Z",
+      "created_at": "2026-08-28T16:31:00.000Z",
+      "updated_at": "2026-08-28T16:31:31.000Z"
+    }
+  ]
+}
 ```
 
 **Delivery statuses**
@@ -631,7 +665,7 @@ GET /api/webhooks/:id/deliveries
 |--------|---------|
 | `pending` | In progress — either initial attempt or waiting for next retry |
 | `success` | Endpoint returned 2xx |
-| `failed` | All retry attempts exhausted (24-hour window expired) |
+| `failed` | All 5 retry attempts exhausted |
 
 ---
 
@@ -658,4 +692,4 @@ GET /api/webhooks/:id/deliveries
 
 9. **Do not log the raw request body** in production logs — it may contain wallet addresses and financial data. Log only the `event.id`, `event.type`, and `X-Aura-Delivery` header.
 
-10. **Implement a dead-letter queue** for events that fail all retries. The system does not re-queue events after the 24-hour window; you are responsible for recovering missed events from the delivery history API (`GET /api/webhooks/:id/deliveries`).
+10. **Implement a dead-letter queue** for events that fail all retries. The system does not re-queue events after all 5 attempts are exhausted; you are responsible for recovering missed events from the delivery history API (`GET /api/webhooks/:id/deliveries`).
