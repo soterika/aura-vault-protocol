@@ -50,22 +50,38 @@ jobs:
         run: npx wait-on http://localhost:3000 --timeout 60000
 
       - name: Run visual regression tests
-        run: npx playwright test --project=visual-regression
+        id: visual
+        run: npx playwright test --project=visual-regression --output=test-results/chromium
         env:
           PLAYWRIGHT_BASE_URL: http://localhost:3000
           CI: true
 
-      - name: Upload screenshot diff artifacts on failure
-        if: failure()
+      # Playwright keeps retries in separate case directories. Screenshot
+      # names include the page, theme and actual desktop/mobile viewport.
+      - name: Upload failed Chromium comparisons
+        id: comparisons
+        if: failure() && steps.visual.outcome == 'failure'
         uses: actions/upload-artifact@v7
         with:
-          name: visual-regression-diffs-${{ github.run_id }}
+          name: visual-diffs-chromium-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            playwright-report/
-            playwright/snapshots/**/*-diff.png
-            playwright/snapshots/**/*-actual.png
-          retention-days: 30
+            test-results/chromium/**/*-expected.png
+            test-results/chromium/**/*-actual.png
+            test-results/chromium/**/*-diff.png
+          retention-days: 14
           if-no-files-found: warn
+
+      - name: Link failed comparisons
+        if: always() && steps.visual.outcome == 'failure'
+        env:
+          ARTIFACT_URL: ${{ steps.comparisons.outputs.artifact-url }}
+        run: |
+          if [[ -n "$ARTIFACT_URL" ]]; then
+            echo "### [Chromium screenshot comparisons]($ARTIFACT_URL)"
+            echo "Each case includes the page, theme and viewport in its screenshot names. Retained for 14 days."
+          else
+            echo "No comparison artifact available. Check the Playwright log."
+          fi >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Playwright HTML report
         if: always()
@@ -74,27 +90,3 @@ jobs:
           name: playwright-report-${{ github.run_id }}
           path: playwright-report/
           retention-days: 14
-
-      - name: Comment on PR with visual regression results
-        if: failure() && github.event_name == 'pull_request'
-        uses: actions/github-script@v9
-        with:
-          script: |
-            github.rest.issues.createComment({
-              issue_number: context.issue.number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body: `## ❌ Visual Regression Failures Detected
-
-              Screenshots differ from baselines by more than the allowed 0.1% threshold.
-
-              **Artifacts uploaded:** [Visual Regression Diffs](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})
-
-              To update baselines (if changes are intentional):
-              \`\`\`bash
-              npx playwright test --project=visual-regression --update-snapshots
-              git add playwright/snapshots
-              git commit -m "chore: update visual regression baselines"
-              \`\`\`
-              `
-            })
