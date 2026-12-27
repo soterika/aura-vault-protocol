@@ -163,7 +163,7 @@ export function OnboardingChecklist({
   }
 
   return (
-    <OnboardingContext.Provider value={{ markComplete }}>
+    <OnboardingContext.Provider value={contextValue}>
       {children}
 
       {/* Floating checklist card */}

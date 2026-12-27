@@ -101,8 +101,8 @@ function TxRow({ tx }: { tx: Transaction }) {
       <div className="flex items-center gap-3">
         <span aria-hidden="true">
           <FinancialValue
-            value={iconMap[tx.type]}
-            sentiment={sentimentMap[tx.type]}
+            value={icon[tx.type]}
+            sentiment={sentiment[tx.type]}
             className="text-lg"
           />
         </span>
@@ -162,16 +162,15 @@ export default function VaultDashboard({
   const connectedAddress = useWalletStore((state) => state.address);
   const { isPaused, refresh } = useVaultPause();
   const [stats, setStats] = useState<VaultStats | null>(null);
-  const [txs] = useState<Transaction[]>(MOCK_TXS);
   const [loading, setLoading] = useState(true);
   const [liveMsg, setLiveMsg] = useState("");
 
   // ── Keyboard shortcut state ───────────────────────────────────────────────
   /** Which modal (if any) was opened via a keyboard shortcut */
   const [shortcutModal, setShortcutModal] = useState<ShortcutModal>(null);
-  /** Controls the "?" shortcut help dialog */
   const [helpOpen, setHelpOpen] = useState(false);
-  /** ref for the search input so "/" can focus it */
+  const [shortcutsEnabled, setShortcutsEnabled] = useState(true);
+  const { connected, address: connectedAddress } = useWalletStore();
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -183,6 +182,7 @@ export default function VaultDashboard({
   }, [markComplete]);
 
   const fetchStats = useCallback(async () => {
+    const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "";
     try {
       const [assetsRes, apyRes] = await Promise.all([
         fetch(`${process.env.NEXT_PUBLIC_API_URL ?? ""}/api/vault/total_assets`),
@@ -194,11 +194,11 @@ export default function VaultDashboard({
       const apyData = apyRes.ok ? await apyRes.json() : { apy: "0" };
 
       setStats({
-        tvl: assets.total ?? "0",
-        apy: apyData.apy ?? "0",
-        userBalance: assets.userBalance ?? "—",
-        userShares: assets.userShares ?? "—",
-        pricePerShare: assets.pricePerShare ?? "1.0000",
+        tvl: String(assets.total ?? "0"),
+        apy: String(apy.apy ?? "0"),
+        userBalance: String(assets.userBalance ?? "—"),
+        userShares: String(assets.userShares ?? "—"),
+        pricePerShare: String(assets.pricePerShare ?? "1.0000"),
         sharePriceUpdatedAt: Date.now(),
       });
     } catch {
@@ -280,15 +280,17 @@ export default function VaultDashboard({
 
   useEffect(() => {
     try {
-      const stored = localStorage.getItem("aura_settings");
-      if (stored) {
-        const parsed = JSON.parse(stored);
+      const settings = localStorage.getItem("aura_settings");
+      if (settings) {
+        const parsed = JSON.parse(settings) as {
+          keyboardShortcutsEnabled?: unknown;
+        };
         if (typeof parsed.keyboardShortcutsEnabled === "boolean") {
-          setShortcutsEnabledByPref(parsed.keyboardShortcutsEnabled);
+          setShortcutsEnabled(parsed.keyboardShortcutsEnabled);
         }
       }
     } catch {
-      // Ignore malformed settings
+      // Keep the dashboard usable if saved browser settings are malformed.
     }
   }, []);
 
@@ -325,6 +327,11 @@ export default function VaultDashboard({
         handler: () => router.push("/leaderboard"),
       },
       {
+        key: "/",
+        label: "Search transactions",
+        handler: () => searchInputRef.current?.focus(),
+      },
+      {
         key: "?",
         label: "Open keyboard shortcuts help modal",
         handler: () => setHelpOpen(true),
@@ -340,19 +347,17 @@ export default function VaultDashboard({
     ],
     [router],
   );
+  useKeyboardShortcuts(shortcuts, {
+    disabled: !shortcutsEnabled || helpOpen || shortcutModal !== null,
+  });
 
-  // Close any open modal on Escape even when other shortcuts are suppressed
-  useEffect(() => {
-    if (!shortcutModal && !helpOpen) return;
-    const onEsc = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setHelpOpen(false);
-        setShortcutModal(null);
-      }
-    };
-    document.addEventListener("keydown", onEsc);
-    return () => document.removeEventListener("keydown", onEsc);
-  }, [shortcutModal, helpOpen]);
+  const transactions = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    if (!query) return MOCK_TXS;
+    return MOCK_TXS.filter((tx) =>
+      `${tx.type} ${tx.amount} ${tx.hash}`.toLowerCase().includes(query),
+    );
+  }, [search]);
 
   // Disable all shortcuts while any modal (including the help dialog) is open
   // or when disabled in user preferences.
@@ -566,6 +571,7 @@ export default function VaultDashboard({
 
           <button
             data-testid="refresh-btn"
+            data-cy="refresh-btn"
             type="button"
             onClick={fetchStats}
             className="relative z-20 touch-manipulation text-xs text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-300"
@@ -576,16 +582,16 @@ export default function VaultDashboard({
 
         <div
           data-testid="tx-list"
-          className="relative z-0 rounded-xl border border-zinc-200 bg-white px-4 dark:border-zinc-700 dark:bg-zinc-900"
+          className="rounded-xl border border-zinc-200 bg-white px-4 dark:border-zinc-700 dark:bg-zinc-900"
           role="list"
           aria-label="Recent transactions"
         >
           {txs.length === 0 ? (
             <EmptyState variant="no-transactions" className="py-4" />
           ) : (
-            txs.map((tx) => (
-              <div key={tx.id} role="listitem">
-                <TxRow tx={tx} />
+            transactions.map((transaction) => (
+              <div key={transaction.id} role="listitem">
+                <TxRow tx={transaction} />
               </div>
             ))
           )}

@@ -210,8 +210,8 @@ export default function WalletConnect({ onConnected, onDisconnected }: { onConne
   if (connected && address) {
     return (
       <div className="flex items-center gap-2">
-        <span className="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm" data-testid="active-wallet-indicator" title={`${network ?? "Stellar"} ${wallet?.type ?? "wallet"}`}><WalletLogo walletId={wallet?.type} size={16} />{truncateAddress(address)}</span>
-        <WalletDisconnectControl address={address} onConfirm={disconnect} />
+        <span className="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm" data-testid="active-wallet-indicator" data-cy={testSelectors ? "wallet-address" : undefined} title={`${network ?? "Stellar"} ${wallet?.type ?? "wallet"}`}><WalletLogo walletId={wallet?.type} size={16} /><span>{truncateAddress(address)}</span><span data-cy={testSelectors ? "network-badge" : undefined} className="rounded bg-zinc-100 px-1.5 py-0.5 text-xs dark:bg-zinc-800">{network ?? "Stellar"}</span></span>
+        <WalletDisconnectControl address={address} onConfirm={disconnect} testSelectors={testSelectors} />
       </div>
     );
   }

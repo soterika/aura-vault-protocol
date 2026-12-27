@@ -16,6 +16,8 @@ import { useState, useEffect, useRef } from "react";
 import TransactionModal from "./TransactionModal";
 import DepositButton, { type ButtonTxState } from "./DepositButton";
 import { useOnboarding } from "@/components/OnboardingChecklist";
+import { useWalletStore } from "@/lib/walletStore";
+import { useVaultPause } from "@/lib/useVaultPause";
 import type { DeepLinkAction } from "@/lib/useDeepLink";
 
 type Tab = "deposit" | "withdraw";
@@ -92,7 +94,7 @@ export default function VaultActions({
       if (outcome === "success") {
         markComplete("make_first_deposit");
         setDepositState("success");
-        setTimeout(() => setDepositState("idle"), 2000);
+        window.setTimeout(() => setDepositState("idle"), 2000);
       } else if (outcome === "error") {
         setDepositState("error");
         setTimeout(() => setDepositState("idle"), 2000);
@@ -106,7 +108,6 @@ export default function VaultActions({
     // Only fires once — when the deep-link-triggered modal is closed.
     if (deepLinkFired.current) {
       onDeepLinkHandled?.();
-      // Reset so subsequent manual opens don't retrigger the callback
       deepLinkFired.current = false;
     }
   }

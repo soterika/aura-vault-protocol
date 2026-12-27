@@ -219,16 +219,34 @@ export default function TransactionModal({
     touchCurrentY.current = null;
   };
 
-  // ── Gas estimate ─────────────────────────────────────────────────────────
-  async function estimateGas(txAmount: string): Promise<void> {
+  function handleTouchMove(event: TouchEvent<HTMLDivElement>) {
+    const startY = touchStartY.current;
+    const currentY = event.touches[0]?.clientY;
+    if (startY == null || currentY == null || currentY <= startY || !modalRef.current) return;
+    modalRef.current.style.transform = `translateY(${currentY - startY}px)`;
+    modalRef.current.style.transition = "none";
+  }
+
+  function handleTouchEnd(event: TouchEvent<HTMLDivElement>) {
+    const startY = touchStartY.current;
+    const endY = event.changedTouches[0]?.clientY;
+    touchStartY.current = null;
+    if (modalRef.current) {
+      modalRef.current.style.transform = "";
+      modalRef.current.style.transition = "";
+    }
+    if (startY != null && endY != null && endY - startY >= 80) close();
+  }
+
+  async function estimateGas(): Promise<void> {
     setGasLoading(true);
     try {
-      const res = await fetch("/api/vault/estimate-gas", {
+      const response = await fetch("/api/vault/estimate-gas", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type, amount: txAmount }),
+        body: JSON.stringify({ type, amount }),
       });
-      const data = res.ok ? await res.json() : {};
+      const data = response.ok ? await response.json() : {};
       setGasEstimate({
         baseFee: data.baseFee ?? "0.001",
         priorityFee: data.priorityFee ?? "0.0005",
@@ -252,7 +270,7 @@ export default function TransactionModal({
       setAmountError("Enter an amount greater than 0");
       return false;
     }
-    if (n > parseFloat(balance)) {
+    if (Number(amount) > balanceNum) {
       setAmountError("Amount exceeds your balance");
       return false;
     }
@@ -347,7 +365,6 @@ export default function TransactionModal({
     "min-h-[44px] min-w-[44px] hover:bg-zinc-100 hover:text-zinc-700 transition-colors " +
     "dark:hover:bg-zinc-800 dark:hover:text-zinc-200";
 
-  // ─── Render ───────────────────────────────────────────────────────────────
   return (
     /*
      * Backdrop — full-screen overlay.

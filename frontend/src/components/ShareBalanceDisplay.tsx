@@ -21,12 +21,9 @@ import { Info, AlertTriangle } from "lucide-react";
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 export interface ShareBalanceDisplayProps {
-  /** Number of vault shares held */
+  /** Number of vault shares held. */
   shares: string | number;
-  /**
-   * Current share price expressed in underlying token units.
-   * e.g. "1.0456" means 1 share = 1.0456 USDC
-   */
+  /** Current share price in underlying token units. */
   sharePrice: string | number;
   /**
    * Unix timestamp (ms) when the share price was last fetched.
@@ -36,7 +33,7 @@ export interface ShareBalanceDisplayProps {
   sharePriceUpdatedAt?: number;
   /** Symbol of the underlying token (default "USDC") */
   tokenSymbol?: string;
-  /** Symbol of the share token (default "aUSDC") */
+  /** Vault share symbol. */
   shareSymbol?: string;
   /** Additional CSS classes for the wrapper */
   className?: string;
@@ -64,12 +61,16 @@ interface TooltipProps {
 }
 
 function ConversionTooltip({
-  formula,
   tokenSymbol,
   shareSymbol,
   sharePrice,
-  isStalePrice,
-}: TooltipProps) {
+  stale,
+}: {
+  tokenSymbol: string;
+  shareSymbol: string;
+  sharePrice: string;
+  stale: boolean;
+}) {
   return (
     <span className="group relative inline-flex items-center">
       <Info
@@ -88,7 +89,7 @@ function ConversionTooltip({
         </span>
         {isStalePrice && (
           <span className="mt-1.5 block text-amber-300 dark:text-amber-600">
-            ⚠ Share price may be outdated (&gt;2 min)
+            Share price may be outdated (over 2 minutes old).
           </span>
         )}
       </span>
@@ -159,7 +160,7 @@ export function ShareBalanceDisplay({
 
   return (
     <span
-      className={`inline-flex flex-wrap items-baseline ${variantClasses} ${className}`}
+      className={`inline-flex flex-wrap items-baseline gap-1.5 ${className}`}
       aria-label={ariaLabel}
       data-testid="share-balance-display"
     >
@@ -181,7 +182,7 @@ export function ShareBalanceDisplay({
         {/* Stale indicator */}
         {stale && (
           <span
-            className="inline-flex items-center gap-0.5 ml-1 text-amber-500 dark:text-amber-400"
+            className="ml-1 inline-flex items-center gap-0.5 text-amber-500 dark:text-amber-400"
             title="Share price is more than 2 minutes old"
             role="img"
             aria-label="Stale price"
@@ -193,11 +194,10 @@ export function ShareBalanceDisplay({
 
         {/* Conversion tooltip */}
         <ConversionTooltip
-          formula={formula}
           tokenSymbol={tokenSymbol}
           shareSymbol={shareSymbol}
-          sharePrice={isNaN(priceNum) ? "—" : priceNum.toFixed(4)}
-          isStalePrice={stale}
+          sharePrice={priceValid ? priceNumber.toFixed(4) : "—"}
+          stale={stale}
         />
         )
       </span>
