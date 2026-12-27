@@ -73,6 +73,34 @@ const openApiSpec = {
     },
   ],
   paths: {
+    "/api/v1/yield/apy-history": {
+      get: {
+        tags: ["Yield"],
+        summary: "Get APY history snapshots",
+        description:
+          "Returns hourly APY snapshots from apy_snapshots for 7 or 30 days, or daily averages for 90 days (max 8760 rows), cached in Redis.",
+        parameters: [
+          {
+            name: "days",
+            in: "query",
+            required: false,
+            schema: { type: "string", enum: ["7", "30", "90"], default: "30" },
+            description: "Time window in days (7, 30, or 90)",
+          },
+        ],
+        responses: {
+          "200": {
+            description: "APY history snapshots and period metadata",
+          },
+          "400": {
+            description: "Invalid days parameter",
+          },
+          "503": {
+            description: "APY history temporarily unavailable",
+          },
+        },
+      },
+    },
     "/api/auth/login": {
       post: {
         tags: ["Auth"],

@@ -24,9 +24,16 @@ import { logger } from "../logger.js";
 
 export const MAX_ATTEMPTS = 5;
 export const INACTIVE_THRESHOLD = 30; // consecutive failures before removal
+export const DEFAULT_RETRY_SWEEP_INTERVAL_MS = 10_000;
+export const DEFAULT_RETRY_LEASE_MS = 60_000;
+export const DEFAULT_RETRY_BATCH_SIZE = 50;
 
 /** Exponential backoff delays in milliseconds (one per attempt, 0-indexed) */
 export const BACKOFF_MS = [10_000, 30_000, 60_000, 300_000, 900_000];
+
+const pendingRetryTimers = new Set<ReturnType<typeof setTimeout>>();
+let retryWorkerTimer: ReturnType<typeof setInterval> | null = null;
+let retryWorkerRunning = false;
 
 export type VaultEventType =
   | "deposit"
@@ -257,6 +264,7 @@ async function attemptDelivery(
        WHERE id = $4`,
       [newAttempts, statusCode, error ?? `HTTP ${statusCode}`, delivery.id],
     );
+    await logDeliveryAudit(pool, delivery.id, webhook.id, delivery.event_type, "failed", newAttempts, statusCode, error);
     return;
   }
 
@@ -273,12 +281,11 @@ async function attemptDelivery(
   );
 
   // Schedule retry
-  setTimeout(
-    () => {
-      void retryDelivery(delivery.id, webhook);
-    },
-    delayMs,
-  );
+  const timer = setTimeout(() => {
+    pendingRetryTimers.delete(timer);
+    void retryDelivery(delivery.id);
+  }, delayMs);
+  pendingRetryTimers.add(timer);
 }
 
 function postWebhook(url: string, body: string, headers: Record<string, string>): Promise<number> {
@@ -295,6 +302,33 @@ function postWebhook(url: string, body: string, headers: Record<string, string>)
   });
 }
 
+async function logDeliveryAudit(
+  pool: ReturnType<typeof getWritePool>,
+  deliveryId: string,
+  webhookId: string,
+  eventType: string,
+  status: string,
+  attempts: number,
+  statusCode: number | null,
+  error: string | null,
+): Promise<void> {
+  try {
+    await pool.query(
+      `INSERT INTO audit_logs (actor, entity_type, entity_id, action, metadata)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [
+        "webhook-worker",
+        "webhook_delivery",
+        deliveryId,
+        `webhook.delivery.${status}`,
+        JSON.stringify({ webhookId, eventType, attempts, statusCode, error }),
+      ],
+    );
+  } catch (err) {
+    logger.warn({ err, deliveryId }, "[webhooks] Failed to write delivery audit log");
+  }
+}
+
 async function incrementFailures(pool: ReturnType<typeof getWritePool>, webhookId: string): Promise<number> {
   const result = await pool.query<{ consecutive_failures: number }>(
     `UPDATE webhooks
@@ -306,15 +340,106 @@ async function incrementFailures(pool: ReturnType<typeof getWritePool>, webhookI
   return result.rows[0]?.consecutive_failures ?? 0;
 }
 
-async function retryDelivery(deliveryId: string, webhook: WebhookWithSecret): Promise<void> {
-  const pool = getReadPool();
+async function loadWebhookForDelivery(webhookId: string): Promise<WebhookWithSecret | null> {
+  const pool = getWritePool();
+  const result = await pool.query<WebhookWithSecret>(
+    `SELECT id, url, secret, event_types FROM webhooks WHERE id = $1`,
+    [webhookId],
+  );
+  return result.rows[0] ?? null;
+}
+
+async function markDeliveryWebhookDeleted(deliveryId: string): Promise<void> {
+  const pool = getWritePool();
+  await pool.query(
+    `UPDATE webhook_deliveries
+     SET status = 'failed', last_error = 'Webhook deleted', next_retry_at = NULL, updated_at = NOW()
+     WHERE id = $1 AND status = 'pending'`,
+    [deliveryId],
+  );
+}
+
+async function deliverClaimedRow(delivery: DeliveryRow): Promise<void> {
+  if (delivery.status !== "pending") return;
+  const webhook = await loadWebhookForDelivery(delivery.webhook_id);
+  if (!webhook) {
+    await markDeliveryWebhookDeleted(delivery.id);
+    return;
+  }
+  await attemptDelivery(delivery, webhook);
+}
+
+async function retryDelivery(deliveryId: string): Promise<void> {
+  const pool = getWritePool();
   const result = await pool.query<DeliveryRow>(
     `SELECT * FROM webhook_deliveries WHERE id = $1`,
     [deliveryId],
   );
   const delivery = result.rows[0];
   if (!delivery || delivery.status !== "pending") return;
-  await attemptDelivery(delivery, webhook);
+  await deliverClaimedRow(delivery);
+}
+
+/**
+ * Claim and process overdue pending webhook deliveries (`status = 'pending' AND next_retry_at <= NOW()`).
+ * Uses `FOR UPDATE SKIP LOCKED` with an atomic lease on `next_retry_at` so concurrent sweeps
+ * across replicas do not double-deliver.
+ */
+export async function recoverPendingWebhookRetries(
+  batchSize = DEFAULT_RETRY_BATCH_SIZE,
+  leaseMs = DEFAULT_RETRY_LEASE_MS,
+): Promise<number> {
+  const pool = getWritePool();
+  const claimed = await pool.query<DeliveryRow>(
+    `WITH claimed AS (
+       SELECT id
+       FROM webhook_deliveries
+       WHERE status = 'pending'
+         AND next_retry_at IS NOT NULL
+         AND next_retry_at <= NOW()
+       ORDER BY next_retry_at ASC
+       LIMIT $1
+       FOR UPDATE SKIP LOCKED
+     )
+     UPDATE webhook_deliveries d
+     SET next_retry_at = NOW() + ($2 * INTERVAL '1 millisecond'),
+         updated_at = NOW()
+     FROM claimed
+     WHERE d.id = claimed.id
+     RETURNING d.*`,
+    [batchSize, leaseMs],
+  );
+
+  for (const delivery of claimed.rows) {
+    await deliverClaimedRow(delivery);
+  }
+
+  return claimed.rows.length;
+}
+
+/** Start the background webhook retry recovery worker. */
+export function startWebhookRetryWorker(intervalMs = DEFAULT_RETRY_SWEEP_INTERVAL_MS): void {
+  if (retryWorkerTimer) return;
+  retryWorkerRunning = true;
+  retryWorkerTimer = setInterval(() => {
+    if (!retryWorkerRunning) return;
+    void recoverPendingWebhookRetries().catch((err) => {
+      logger.error({ err }, "[webhook] Retry recovery sweep failed");
+    });
+  }, intervalMs);
+}
+
+/** Stop the background webhook retry recovery worker and clear pending in-process retry timers. */
+export function stopWebhookRetryWorker(): void {
+  retryWorkerRunning = false;
+  if (retryWorkerTimer) {
+    clearInterval(retryWorkerTimer);
+    retryWorkerTimer = null;
+  }
+  for (const timer of pendingRetryTimers) {
+    clearTimeout(timer);
+  }
+  pendingRetryTimers.clear();
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

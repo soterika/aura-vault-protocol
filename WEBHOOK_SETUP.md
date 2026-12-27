@@ -111,8 +111,8 @@ app = Flask(__name__)
 WEBHOOK_SECRET = 'your-webhook-secret'
 
 def verify_webhook(payload, signature):
-    """Verify webhook authenticity using HMAC"""
-    expected = hmac.new(
+    """Verify webhook authenticity using HMAC with sha256= prefix"""
+    expected = 'sha256=' + hmac.new(
         WEBHOOK_SECRET.encode(),
         payload,
         hashlib.sha256
@@ -121,7 +121,7 @@ def verify_webhook(payload, signature):
 
 @app.route('/webhooks/vault', methods=['POST'])
 def vault_webhook():
-    signature = request.headers.get('X-Signature')
+    signature = request.headers.get('X-Aura-Signature')
     payload = request.get_data()
     
     # Verify signature

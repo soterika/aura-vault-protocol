@@ -1,23 +1,19 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import { normalizeVaultStats, type PublicVaultStats } from "@/lib/vaultStatsServer";
+import { useVaultEvents } from "@/lib/useVaultEvents";
 
 export interface LiveVaultStatsCardProps {
   initialStats: PublicVaultStats;
   apiBaseUrl?: string;
 }
 
-const STREAM_EVENT_TYPES = ["deposit", "withdraw", "harvest", "vault_updated", "stats"];
-
 export function LiveVaultStatsCard({
   initialStats,
   apiBaseUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001",
 }: LiveVaultStatsCardProps) {
   const [stats, setStats] = useState<PublicVaultStats>(initialStats);
-  const [isLive, setIsLive] = useState(false);
-  const esRef = useRef<EventSource | null>(null);
-  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const refreshStats = useCallback(async () => {
     try {
@@ -32,48 +28,12 @@ export function LiveVaultStatsCard({
     }
   }, [apiBaseUrl]);
 
-  useEffect(() => {
-    if (typeof EventSource === "undefined") return;
-
-    let isCancelled = false;
-
-    function connect() {
-      if (isCancelled) return;
-
-      const es = new EventSource(`${apiBaseUrl}/api/v1/events/stream`);
-      esRef.current = es;
-
-      es.onopen = () => {
-        if (!isCancelled) setIsLive(true);
-      };
-
-      const handleVaultEvent = () => {
-        void refreshStats();
-      };
-
-      for (const eventType of STREAM_EVENT_TYPES) {
-        es.addEventListener(eventType, handleVaultEvent);
-      }
-      es.onmessage = handleVaultEvent;
-
-      es.onerror = () => {
-        if (isCancelled) return;
-        setIsLive(false);
-        es.close();
-        reconnectTimerRef.current = setTimeout(connect, 5_000);
-      };
-    }
-
-    connect();
-
-    return () => {
-      isCancelled = true;
-      if (reconnectTimerRef.current) {
-        clearTimeout(reconnectTimerRef.current);
-      }
-      esRef.current?.close();
-    };
-  }, [apiBaseUrl, refreshStats]);
+  const { isLive } = useVaultEvents({
+    apiBaseUrl,
+    onEvent: () => {
+      void refreshStats();
+    },
+  });
 
   return (
     <section
@@ -98,7 +58,7 @@ export function LiveVaultStatsCard({
         >
           <span
             className={`h-2 w-2 rounded-full ${
-              isLive ? "bg-emerald-500" : "bg-zinc-400"
+              isLive ? "bg-emerald-500 animate-pulse" : "bg-zinc-400"
             }`}
             aria-hidden="true"
           />

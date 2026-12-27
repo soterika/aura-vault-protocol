@@ -1,8 +1,15 @@
 "use client";
 
+import { WalletDialog } from "./WalletDialog";
 import { X, AlertCircle } from "lucide-react";
-import type { WalletAdapter, WalletAdapterId } from "@/lib/wallets";
+import { WALLET_ADAPTERS, type WalletAdapter, type WalletAdapterId } from "@/lib/wallets";
 import { WalletLogo } from "./WalletLogo";
+
+const installLinks: Partial<Record<WalletAdapterId, string>> = {
+  freighter: "https://www.freighter.app/",
+  metamask: "https://metamask.io/download/",
+  coinbase: "https://www.coinbase.com/wallet",
+};
 
 export interface ChooseWalletModalProps {
   isOpen: boolean;
@@ -24,12 +31,7 @@ export function ChooseWalletModal({
   if (!isOpen) return null;
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="choose-wallet-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
-    >
+    <WalletDialog titleId="choose-wallet-title" onClose={onClose}>
       <div className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-6 text-zinc-900 shadow-2xl dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100">
         <div className="flex items-center justify-between border-b border-zinc-100 pb-4 dark:border-zinc-800">
           <div>
@@ -61,16 +63,34 @@ export function ChooseWalletModal({
         )}
 
         <div className="mt-4 space-y-2">
-          {installedWallets.length === 0 ? (
+          {installedWallets.length === 0 && (
             <p className="py-6 text-center text-sm text-zinc-500 dark:text-zinc-400">
               No supported wallets detected. Install Freighter, MetaMask, or Coinbase Wallet to continue.
             </p>
-          ) : (
-            installedWallets.map((adapter) => (
+          )}
+          {Object.values(WALLET_ADAPTERS).map((adapter) => {
+            const installed = installedWallets.some(({ id }) => id === adapter.id);
+            const url = installLinks[adapter.id];
+            const description = `availability-${adapter.id}`;
+            if (!installed && url) {
+              return (
+                <a key={adapter.id} href={url} target="_blank" rel="noopener noreferrer"
+                  aria-label={`Install ${adapter.name}`} aria-describedby={description}
+                  className="block rounded-xl border p-3 text-sm">
+                  Install {adapter.name}
+                  <span id={description} className="block text-xs">
+                    Not installed · Opens external site in a new tab
+                  </span>
+                </a>
+              );
+            }
+            return (
               <button
                 key={adapter.id}
                 type="button"
-                disabled={isConnecting}
+                disabled={!installed || isConnecting}
+                aria-label={adapter.name}
+                aria-describedby={description}
                 onClick={() => void onSelectWallet(adapter.id)}
                 data-testid={`choose-wallet-${adapter.id}`}
                 className="flex w-full items-center justify-between rounded-xl border border-zinc-200 px-4 py-3 text-left transition-colors hover:border-indigo-500 hover:bg-indigo-50/40 disabled:opacity-50 dark:border-zinc-800 dark:hover:border-indigo-400 dark:hover:bg-indigo-950/30"
@@ -79,14 +99,14 @@ export function ChooseWalletModal({
                   <WalletLogo walletId={adapter.id} size={24} />
                   <span className="text-sm font-medium">{adapter.name}</span>
                 </div>
-                <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
-                  Installed
+                <span id={description} className="text-xs font-medium">
+                  {!installed ? "Unavailable" : isConnecting ? "Connection in progress" : "Installed · Connect"}
                 </span>
               </button>
-            ))
-          )}
+            );
+          })}
         </div>
       </div>
-    </div>
+    </WalletDialog>
   );
 }
