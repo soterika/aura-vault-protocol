@@ -29,6 +29,7 @@ vi.mock("../../cache.js", () => ({
   cacheGet: (...args: unknown[]) => cacheGet(...args),
   cacheSet: (...args: unknown[]) => cacheSet(...args),
   cacheDel: (...args: unknown[]) => cacheDel(...args),
+  cacheGetDel: (...args: unknown[]) => cacheGetDel(...args),
   setAdd: (...args: unknown[]) => setAdd(...args),
   setMembers: (...args: unknown[]) => setMembers(...args),
   setDel: (...args: unknown[]) => setDel(...args),

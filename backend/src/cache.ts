@@ -74,6 +74,26 @@ export async function cacheDel(ns: string, id: string): Promise<void> {
   await getRedis().del(key(ns, id));
 }
 
+const GET_DEL_LUA = `
+  local val = redis.call('GET', KEYS[1])
+  if val then
+    redis.call('DEL', KEYS[1])
+  end
+  return val
+`;
+
+/**
+ * Atomically get and delete a cached value using a Redis Lua script.
+ */
+export async function cacheGetDel<T>(ns: string, id: string): Promise<T | null> {
+  const value = await getRedis().eval(GET_DEL_LUA, 1, key(ns, id));
+  await track(ns, value !== null);
+  if (value === null) {
+    return null;
+  }
+  return JSON.parse(value as string) as T;
+}
+
 export async function cacheHashGet<T>(
   ns: string,
   id: string,

@@ -4,6 +4,7 @@ import {
   cacheGet,
   cacheSet,
   cacheDel,
+  cacheGetDel,
   setAdd,
   setMembers,
   setDel,
@@ -129,6 +130,14 @@ export async function validateAccessToken(
     return payload;
   } catch {
     return null;
+  }
+}
+
+export class TokenReuseError extends Error {
+  readonly code = "TOKEN_REUSE";
+  constructor() {
+    super("Refresh token has already been used");
+    this.name = "TokenReuseError";
   }
 }
 
