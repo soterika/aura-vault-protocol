@@ -111,7 +111,7 @@ export default function TransactionHistory({
         <ExplorerLink
           type="tx"
           id={tx.hash}
-          network={resolvedNetwork}
+          network={(tx as { network?: string }).network ?? resolvedNetwork}
           className="text-blue-700 underline dark:text-blue-300"
         >
           {tx.hash.slice(0, 8)}…{tx.hash.slice(-6)}

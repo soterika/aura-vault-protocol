@@ -6,13 +6,14 @@ import VaultActions from "./VaultActions";
 import { useOnboarding } from "@/components/OnboardingChecklist";
 import { FinancialValue } from "./FinancialValue";
 import { EmptyState } from "./EmptyState";
-import { AnimatedShareBalance } from "./AnimatedShareBalance";
+import { useWalletStore } from "@/lib/walletStore";
 import { useAnimatedNumber } from "@/lib/useAnimatedNumber";
 import {
   useKeyboardShortcuts,
   type ShortcutAction,
 } from "@/lib/useKeyboardShortcuts";
 import { KeyboardShortcutHelp } from "./KeyboardShortcutHelp";
+
 import { useRouter } from "next/navigation";
 import { ExplorerLink } from "./ExplorerLink";
 import type { DeepLinkAction } from "@/lib/useDeepLink";
@@ -51,6 +52,7 @@ function StatCard({
   suffix,
   sub,
   testId,
+  cy,
 }: {
   label: string;
   value: string;
@@ -59,6 +61,7 @@ function StatCard({
   suffix?: string;
   sub?: string;
   testId?: string;
+  cy: string;
 }) {
   const animatedValue = useAnimatedNumber(rawValue ?? 0, { decimals });
   const displayValue =
@@ -67,6 +70,7 @@ function StatCard({
   return (
     <div
       data-testid={testId}
+      data-cy={cy}
       className="flex flex-col gap-1 rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-700 dark:bg-zinc-900"
     >
       <span className="text-xs font-medium uppercase tracking-wide text-zinc-500">
@@ -117,14 +121,8 @@ function TxRow({ tx }: { tx: Transaction }) {
           {tx.amount}
         </p>
 
-        <ExplorerLink
-          type="tx"
-          id={tx.hash}
-          className="font-mono text-xs text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300"
-          ariaLabel={`View transaction ${tx.hash} on explorer`}
-        >
-          {tx.hash.slice(0, 8)}…
-        </ExplorerLink>
+        <ExplorerLink type="tx" id={tx.hash} />
+        <ExplorerMenu value={tx.hash} type="tx" />
       </div>
     </div>
   );
@@ -155,16 +153,14 @@ const MOCK_TXS: Transaction[] = [
 ];
 
 export default function VaultDashboard({
-  initialAction = null,
-  initialAmount = null,
-  onDeepLinkHandled,
+  initialAction, initialAmount, onDeepLinkHandled,
 }: {
   initialAction?: DeepLinkAction | null;
   initialAmount?: string | null;
   onDeepLinkHandled?: () => void;
-}) {
-  const { address, connected } = useWalletStore();
-  const { isPaused, refresh: refreshPauseState } = useVaultPause();
+} = {}) {
+  const connectedAddress = useWalletStore((state) => state.address);
+  const { isPaused, refresh } = useVaultPause();
   const [stats, setStats] = useState<VaultStats | null>(null);
   const [txs] = useState<Transaction[]>(MOCK_TXS);
   const [loading, setLoading] = useState(true);
@@ -189,8 +185,8 @@ export default function VaultDashboard({
   const fetchStats = useCallback(async () => {
     try {
       const [assetsRes, apyRes] = await Promise.all([
-        fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/vault/total_assets`),
-        fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/vault/apy`),
+        fetch(`${process.env.NEXT_PUBLIC_API_URL ?? ""}/api/vault/total_assets`),
+        fetch(`${process.env.NEXT_PUBLIC_API_URL ?? ""}/api/vault/apy`),
       ]);
 
       const assets = assetsRes.ok ? await assetsRes.json() : { total: "0" };
@@ -226,7 +222,7 @@ export default function VaultDashboard({
     const wsUrl =
       typeof window !== "undefined"
         ? (process.env.NEXT_PUBLIC_WS_URL ??
-            `ws://${window.location.host}/api/ws/vault`)
+          `ws://${window.location.host}/api/ws/vault`)
         : null;
 
     if (!wsUrl) return;
@@ -272,6 +268,7 @@ export default function VaultDashboard({
     connect();
 
     return () => {
+      if (ws) ws.onclose = null;
       ws?.close();
       clearTimeout(reconnectTimer);
     };
@@ -318,6 +315,11 @@ export default function VaultDashboard({
         handler: () => router.push("/transactions"),
       },
       {
+        key: "/",
+        label: "Focus transaction search",
+        handler: () => searchInputRef.current?.focus(),
+      },
+      {
         key: "l",
         label: "Navigate to leaderboard",
         handler: () => router.push("/leaderboard"),
@@ -354,7 +356,8 @@ export default function VaultDashboard({
 
   // Disable all shortcuts while any modal (including the help dialog) is open
   // or when disabled in user preferences.
-  const shortcutsDisabled = !shortcutsEnabledByPref || helpOpen || shortcutModal !== null;
+  const shortcutsDisabled =
+    !shortcutsEnabledByPref || helpOpen || shortcutModal !== null;
   useKeyboardShortcuts(shortcuts, { disabled: shortcutsDisabled });
 
   const fmtNumber = (value: string) => {
@@ -389,6 +392,8 @@ export default function VaultDashboard({
         shortcuts={shortcuts}
       />
 
+      <VaultPauseBanner isPaused={isPaused} />
+      <PrintPortfolioButton />
       {/* ── Header ─────────────────────────────────────────────────────────── */}
       <div className="flex items-start justify-between gap-4">
         <div className="flex flex-col gap-1">
@@ -400,7 +405,7 @@ export default function VaultDashboard({
             Real-time overview of your Aura vault positions.
           </p>
         </div>
-      <PrintPortfolioButton />
+
         {/* "?" shortcut hint button — always visible in the header */}
         <button
           type="button"
@@ -468,7 +473,11 @@ export default function VaultDashboard({
 
             <StatCard
               testId="price-per-share"
+              cy="stat-shares"
+              rawValue={parseFloat(stats!.userShares)}
               label="Your Shares"
+              rawValue={parseFloat(stats!.userShares)}
+              decimals={4}
               value={fmtNumber(stats!.userShares)}
               sub={`@ ${stats!.pricePerShare} / share`}
             />
@@ -477,10 +486,13 @@ export default function VaultDashboard({
 
         {!loading && (
           <p className="mt-3 text-sm text-zinc-500">
-            Price per share: {stats!.pricePerShare}
+            Price per share: <AnimatedShareBalance value={stats!.pricePerShare} priceMode />
           </p>
         )}
       </section>
+
+      <VaultCapacityBar />
+      <AdminPauseControls isPaused={isPaused} onToggle={refresh} connectedAddress={connectedAddress} />
 
       {/* ── Search ─────────────────────────────────────────────────────────── */}
       <div className="relative">
@@ -501,13 +513,6 @@ export default function VaultDashboard({
           ].join(" ")}
         />
       </div>
-
-      <VaultCapacityBar />
-      <AdminPauseControls
-        isPaused={isPaused}
-        connectedAddress={connected ? address : null}
-        onToggle={refreshPauseState}
-      />
 
       {/* ── Wallet and Actions ─────────────────────────────────────────────── */}
       <div className="relative z-0 grid grid-cols-1 gap-6 sm:grid-cols-2">
@@ -538,6 +543,7 @@ export default function VaultDashboard({
            * (managed here in VaultDashboard) to the modal inside VaultActions.
            */}
           <VaultActions
+            sharePrice={stats?.pricePerShare}
             initialAction={initialAction}
             initialAmount={initialAmount}
             onDeepLinkHandled={onDeepLinkHandled}

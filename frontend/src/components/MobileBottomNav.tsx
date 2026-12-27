@@ -116,7 +116,22 @@ const LONG_PRESS_MS = 450;
  * Provides quick single-tap access to Vault, History, Leaderboard, and Settings.
  */
 export default function MobileBottomNav() {
-  const pathname = usePathname();
+  const pathname = usePathname()?.replace(/^\/[a-z]{2}(?=\/)/, "");
+  const navRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    const nav = navRef.current;
+    if (!nav || typeof ResizeObserver === "undefined") return;
+    const style = document.documentElement.style;
+    const observer = new ResizeObserver(() => {
+      style.setProperty("--nav-height", `${nav.offsetHeight}px`);
+    });
+    observer.observe(nav, { box: "border-box" });
+    return () => {
+      observer.disconnect();
+      style.removeProperty("--nav-height");
+    };
+  }, []);
   const [tooltipTabId, setTooltipTabId] = useState<string | null>(null);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -145,21 +160,23 @@ export default function MobileBottomNav() {
 
   const isTabActive = (href: string): boolean => {
     if (!pathname) return false;
-    return pathname === href || pathname.startsWith(`${href}/`);
+    const routes = href === "/dashboard" ? [href, "/portfolio", "/deposit", "/vault"] : [href];
+    return routes.some((route) => pathname === route || pathname.startsWith(`${route}/`));
   };
 
   return (
     <nav
+      ref={navRef}
       aria-label="Primary navigation"
       data-cy="mobile-bottom-nav"
       className="
         fixed inset-x-0 bottom-0 z-40 md:hidden
         border-t border-zinc-200 bg-white/95 backdrop-blur-md
         dark:border-zinc-800 dark:bg-zinc-950/95
-        pb-[env(safe-area-inset-bottom)]
+        mobile-navigation
       "
     >
-      <ul className="grid grid-cols-4 items-stretch">
+      <ul className="grid grid-cols-[0.82fr_0.95fr_1.3fr_1fr] items-stretch">
         {TABS.map((tab) => {
           const active = isTabActive(tab.href);
           const showTooltip = tooltipTabId === tab.id;
@@ -178,7 +195,7 @@ export default function MobileBottomNav() {
                 onTouchCancel={handleTouchEnd}
                 onTouchMove={handleTouchEnd}
                 className={`
-                  group relative flex flex-1 flex-col items-center justify-center gap-1 py-2 px-1
+                  group relative min-w-0 flex flex-1 flex-col items-center justify-center gap-1 py-2 px-1
                   text-xs transition-colors duration-150
                   focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500
                   ${
@@ -195,7 +212,7 @@ export default function MobileBottomNav() {
                   />
                 )}
                 {tab.icon(active)}
-                <span className="truncate max-w-full">{tab.label}</span>
+                <span className="max-w-full text-center [overflow-wrap:anywhere]">{tab.label}</span>
               </Link>
 
               {showTooltip && (

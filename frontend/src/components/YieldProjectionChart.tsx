@@ -15,6 +15,8 @@ import {
 } from "chart.js";
 import { Line } from "react-chartjs-2";
 import { TrendingUp, Info } from "lucide-react";
+import { chartThemeFor } from "../lib/chartTheme";
+import { useTheme } from "./ThemeProvider";
 
 ChartJS.register(
   CategoryScale,
@@ -115,10 +117,16 @@ export default function YieldProjectionChart({
 }: YieldProjectionChartProps) {
   const [depositInput, setDepositInput] = useState("1000");
   const [viewMode, setViewMode] = useState<"absolute" | "percentage">("absolute");
+  const { resolvedTheme } = useTheme();
+  const chartTheme = chartThemeFor(resolvedTheme);
+
+  // The projection falls back to a simulated 30-day APY series when no (or too
+  // little) history is supplied — surfaced to users via a live-region notice.
+  const usingSimulatedHistory = !(apyHistory && apyHistory.length >= 5);
 
   const history = useMemo(
-    () => apyHistory && apyHistory.length >= 5 ? apyHistory : generateMockApyHistory(),
-    [apyHistory]
+    () => (usingSimulatedHistory ? generateMockApyHistory() : apyHistory!),
+    [usingSimulatedHistory, apyHistory]
   );
 
   // Rolling 30-day APY — use last 30 snapshots (or all if fewer)
@@ -215,15 +223,15 @@ export default function YieldProjectionChart({
         labels: {
           filter: (item: { text: string }) => item.text === "Projection",
           usePointStyle: true,
-          color: "rgba(120,120,120,0.9)",
+          color: chartTheme.legendColor,
         },
       },
       tooltip: {
-        backgroundColor: "rgba(0,0,0,0.85)",
+        backgroundColor: chartTheme.tooltipBackgroundColor,
         padding: 12,
-        titleColor: "#fff",
-        bodyColor: "#fff",
-        borderColor: "rgba(255,255,255,0.15)",
+        titleColor: chartTheme.tooltipTitleColor,
+        bodyColor: chartTheme.tooltipBodyColor,
+        borderColor: chartTheme.tooltipBorderColor,
         borderWidth: 1,
         callbacks: {
           label: (ctx: TooltipItem<"line">) => {
@@ -240,9 +248,9 @@ export default function YieldProjectionChart({
     scales: {
       y: {
         beginAtZero: viewMode === "percentage",
-        grid: { color: "rgba(0,0,0,0.05)" },
+        grid: { color: chartTheme.gridColor },
         ticks: {
-          color: "rgba(0,0,0,0.5)",
+          color: chartTheme.tickColor,
           callback: (v: number | string) =>
             viewMode === "percentage"
               ? `${Number(v) >= 0 ? "+" : ""}${Number(v).toFixed(1)}%`
@@ -251,7 +259,7 @@ export default function YieldProjectionChart({
       },
       x: {
         grid: { display: false },
-        ticks: { color: "rgba(0,0,0,0.5)" },
+        ticks: { color: chartTheme.tickColor },
       },
     },
   };
@@ -284,6 +292,7 @@ export default function YieldProjectionChart({
           {(["absolute", "percentage"] as const).map((mode) => (
             <button
               key={mode}
+              type="button"
               onClick={() => setViewMode(mode)}
               aria-pressed={viewMode === mode}
               className={`px-3 py-1.5 text-sm font-medium transition-colors ${
@@ -297,6 +306,18 @@ export default function YieldProjectionChart({
           ))}
         </div>
       </div>
+
+      {/* Simulated-data notice — live region (issue #1736) */}
+      {usingSimulatedHistory && (
+        <p
+          role="status"
+          data-cy="yield-projection-fallback-notice"
+          className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-300"
+        >
+          Live APY history is unavailable right now. This projection is based on
+          simulated APY data for illustration only.
+        </p>
+      )}
 
       {/* Deposit input */}
       <div className="mb-6 flex flex-wrap items-end gap-4">
