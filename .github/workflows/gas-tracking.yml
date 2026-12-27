@@ -9,6 +9,7 @@ on:
       - "aura-vault/Cargo.lock"
       - "gas-baselines.json"
       - "scripts/compare_gas.py"
+      - "scripts/update_baselines.py"
       - ".github/workflows/gas-tracking.yml"
   push:
     branches: [main, develop]
@@ -196,8 +197,6 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up Python
         uses: actions/setup-python@v7
@@ -212,18 +211,14 @@ jobs:
 
       - name: Update baselines file
         run: |
+          cp gas-baselines.json gas-baselines-candidate.json
           python3 scripts/update_baselines.py \
-            --baselines gas-baselines.json \
+            --baselines gas-baselines-candidate.json \
             --measurements gas-measurements.json
 
-      - name: Commit updated baselines
-        run: |
-          git config user.name  "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          if git diff --quiet gas-baselines.json; then
-            echo "No baseline changes to commit."
-          else
-            git add gas-baselines.json
-            git commit -m "chore: update gas baselines [skip ci]"
-            git push
-          fi
+      - name: Upload candidate baselines for review
+        uses: actions/upload-artifact@v7
+        with:
+          name: gas-baselines-candidate-${{ github.run_id }}
+          path: gas-baselines-candidate.json
+          retention-days: 30

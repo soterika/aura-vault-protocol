@@ -402,7 +402,10 @@ After an intentional optimization or after adding a new function, update the bas
 ./scripts/update-gas-baselines.sh
 ```
 
-This re-runs the gas tests and overwrites `gas-baselines.json` with new measurements. Commit the updated file with a clear message explaining why baselines changed:
+This re-runs the gas tests and updates `gas-baselines.json` with new measurements.
+In CI, the manual update workflow produces a `gas-baselines-candidate.json`
+artifact instead of pushing a commit. Review the proposed values, then submit
+baseline changes through a pull request with a clear explanation:
 
 ```
 git add gas-baselines.json
@@ -410,6 +413,13 @@ git commit -m "perf: update gas baselines after TTL optimization"
 ```
 
 > Do not update baselines to hide a regression. Only update after a deliberate, reviewed optimization.
+
+CI compares the Rust gas-test inventory, emitted measurements, and baseline
+keys. Missing baselines or measurements, duplicate keys, and obsolete baseline
+entries fail the check and appear in the job summary. If a benchmark is
+intentionally excluded, add an `_exclusions` entry to `gas-baselines.json` with
+its `function`, a non-empty `reason`, and a future ISO `review_by` date. Expired
+or unused exclusions fail review and must be removed or renewed.
 
 ### Updating Frontend Bundle Budgets
 

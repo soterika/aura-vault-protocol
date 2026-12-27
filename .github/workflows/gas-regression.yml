@@ -82,83 +82,22 @@ jobs:
           python3 scripts/compare_gas.py \
             --baselines  gas-baselines.json \
             --measurements gas-measurements.json \
+            --summary-json gas-report.json \
             | tee gas-report.md
           GAS_EXIT=${PIPESTATUS[0]}
           set -e
           echo "exit_code=${GAS_EXIT}" >> "$GITHUB_OUTPUT"
-          # Build JSON report for artifact / PR comment
-          python3 - gas-baselines.json gas-measurements.json gas-report.json <<'PYEOF'
-          import json, sys
-          from pathlib import Path
-
-          baseline_path     = sys.argv[1]
-          measurements_path = sys.argv[2]
-          report_path       = sys.argv[3]
-
-          data      = json.loads(Path(baseline_path).read_text())
-          threshold = int(data.get("_threshold_pct", 10))
-          baselines = data["baselines"]
-
-          measurements = {}
-          for line in Path(measurements_path).read_text().splitlines():
-              line = line.strip()
-              if not line:
-                  continue
-              try:
-                  obj = json.loads(line)
-                  measurements[obj["function"]] = {
-                      "cpu_instructions": int(obj["cpu_instructions"]),
-                      "memory_bytes":     int(obj["memory_bytes"]),
-                  }
-              except Exception:
-                  pass
-
-          results = []
-          total_pass = total_fail = total_skip = 0
-
-          for fn in sorted(set(list(baselines.keys()) + list(measurements.keys()))):
-              bl_entry = baselines.get(fn)
-              ms_entry = measurements.get(fn)
-
-              if bl_entry is None or ms_entry is None:
-                  total_skip += 1
-                  results.append({
-                      "function": fn,
-                      "baseline": bl_entry["cpu_instructions"] if bl_entry else None,
-                      "current":  ms_entry["cpu_instructions"] if ms_entry else None,
-                      "delta_percent": None,
-                      "status": "skip",
-                  })
-                  continue
-
-              bl    = bl_entry["cpu_instructions"]
-              cur   = ms_entry["cpu_instructions"]
-              delta = ((cur - bl) / bl * 100.0) if bl else 0.0
-
-              if delta > threshold:
-                  total_fail += 1; status = "fail"
-              else:
-                  total_pass += 1; status = "pass"
-
-              results.append({
-                  "function":      fn,
-                  "baseline":      bl,
-                  "current":       cur,
-                  "delta_percent": round(delta, 2),
-                  "status":        status,
-              })
-
-          report = {
-              "pass":              total_pass,
-              "fail":              total_fail,
-              "skip":              total_skip,
-              "threshold_percent": threshold,
-              "results":           results,
-          }
-          Path(report_path).write_text(json.dumps(report, indent=2) + "\n")
-          PYEOF
-          # Propagate the comparison exit code
           exit $GAS_EXIT
+
+      - name: Publish gas coverage summary
+        if: always()
+        run: |
+          if [[ -f gas-report.md ]]; then
+            cat gas-report.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## Gas benchmark coverage" >> "$GITHUB_STEP_SUMMARY"
+            echo "Gas comparison did not produce a report." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       # ── Publish benchmark results as a CI artifact ────────────────────────────
       - name: Upload gas benchmark artifact
@@ -223,9 +162,9 @@ jobs:
               bl_str  = f"{baseline:,}" if isinstance(baseline, int) else "—"
               cur_str = f"{current:,}"  if isinstance(current,  int) else "—"
 
-              if status == 'skip':
+              if status == 'skip' or status == 'excluded':
                   delta_str  = '—'
-                  status_str = '⏭ skip'
+                  status_str = '⏭ excluded' if status == 'excluded' else '⏭ skip'
               elif status == 'fail':
                   delta_str  = f"+{delta:.1f}%" if delta is not None else '—'
                   status_str = '❌ FAIL'

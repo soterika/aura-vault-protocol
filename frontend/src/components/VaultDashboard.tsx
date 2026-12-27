@@ -40,7 +40,6 @@ interface VaultStats {
   userBalance: string;
   userShares: string;
   pricePerShare: string;
-  sharePriceUpdatedAt?: number;
 }
 
 interface Transaction {
@@ -57,18 +56,12 @@ type ShortcutModal = "deposit" | "withdraw" | null;
 function StatCard({
   label,
   value,
-  rawValue,
-  decimals,
-  suffix,
   sub,
   testId,
   cy,
 }: {
   label: string;
   value: string;
-  rawValue?: number;
-  decimals?: number;
-  suffix?: string;
   sub?: string;
   testId?: string;
   cy: string;
@@ -211,6 +204,7 @@ export default function VaultDashboard({
         pricePerShare: String(assets.pricePerShare ?? "1.0000"),
         sharePriceUpdatedAt: Date.now(),
       });
+      setLoadError(null);
     } catch {
       setStats({
         tvl: "—",
@@ -266,7 +260,7 @@ export default function VaultDashboard({
             }, 3000);
           }
         } catch {
-          // Ignore malformed WebSocket messages.
+          setLiveMsg("Received an invalid vault update.");
         }
       };
 
@@ -596,7 +590,7 @@ export default function VaultDashboard({
           aria-label="Recent transactions"
         >
           {txs.length === 0 ? (
-            <EmptyState variant="no-transactions" className="py-4" />
+            <p className="py-6 text-center text-sm text-zinc-400">No transactions yet.</p>
           ) : (
             transactions.map((transaction) => (
               <div key={transaction.id} role="listitem">
