@@ -1,11 +1,11 @@
-# Dependency Audit Remediation Runbook (Issue #1378)
+# Dependency Audit Remediation Runbook (Issues #1378, #1554)
 
 ## Overview
 
 The nightly dependency security audit workflow ([`.github/workflows/security-audit.yml`](../.github/workflows/security-audit.yml)) reported high or critical vulnerabilities in both `npm-audit` and `cargo-audit`:
 
-- **Issue**: [#1378](https://github.com/soterika/aura-vault-protocol/issues/1378)
-- **Workflow Run**: [40477202398](https://github.com/soterika/aura-vault-protocol/actions/runs/40477202398)
+- **Latest Issue**: [#1554](https://github.com/soterika/aura-vault-protocol/issues/1554) (Workflow Run: [45405853553](https://github.com/soterika/aura-vault-protocol/actions/runs/45405853553))
+- **Previous Issue**: [#1378](https://github.com/soterika/aura-vault-protocol/issues/1378) (Workflow Run: [40477202398](https://github.com/soterika/aura-vault-protocol/actions/runs/40477202398))
 - **Status**: `npm: failure`, `cargo: failure`
 
 ## Audited Targets
@@ -23,9 +23,9 @@ The nightly dependency security audit workflow ([`.github/workflows/security-aud
 ## Remediation Steps
 
 ### Step 1: Retrieve Scanner Artifacts
-Download the workflow artifacts from run `40477202398`:
+Download the workflow artifacts from run `45405853553` (or the latest failing run):
 ```bash
-gh run download 40477202398
+gh run download 45405853553
 ```
 Inspect the generated JSON reports (`*-npm-audit.json` and `*-cargo-audit.json`) to identify the specific advisories and affected transitive dependencies.
 

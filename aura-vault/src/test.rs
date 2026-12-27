@@ -3023,3 +3023,57 @@ fn test_parameter_changed_requires_admin_auth_for_set_fees() {
     assert_eq!(perf2, 1500);
     assert_eq!(mgmt2, 50);
 }
+
+#[test]
+fn test_readonly_calls_bump_instance_ttl_when_near_expiry() {
+    use soroban_sdk::testutils::Ledger;
+    use crate::storage::{INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD};
+
+    let (env, vault, admin, _token) = setup();
+
+    // Advance ledger so remaining TTL drops below INSTANCE_LIFETIME_THRESHOLD.
+    let advance = INSTANCE_BUMP_AMOUNT - INSTANCE_LIFETIME_THRESHOLD + 100;
+    env.ledger().with_mut(|li| {
+        li.sequence_number += advance;
+    });
+
+    let ttl_before = env.as_contract(&vault.address, || env.storage().instance().get_ttl());
+    assert!(ttl_before < INSTANCE_LIFETIME_THRESHOLD);
+
+    let _ = vault.total_assets();
+    let ttl_after_assets = env.as_contract(&vault.address, || env.storage().instance().get_ttl());
+    assert_eq!(ttl_after_assets, INSTANCE_BUMP_AMOUNT);
+
+    // Advance again near expiry and verify balance_of also bumps TTL.
+    env.ledger().with_mut(|li| {
+        li.sequence_number += advance;
+    });
+    let ttl_before_bal = env.as_contract(&vault.address, || env.storage().instance().get_ttl());
+    assert!(ttl_before_bal < INSTANCE_LIFETIME_THRESHOLD);
+
+    let _ = vault.balance_of(&admin);
+    let ttl_after_bal = env.as_contract(&vault.address, || env.storage().instance().get_ttl());
+    assert_eq!(ttl_after_bal, INSTANCE_BUMP_AMOUNT);
+}
+
+#[test]
+fn test_readonly_calls_do_not_bump_when_ttl_healthy() {
+    use soroban_sdk::testutils::Ledger;
+    use crate::storage::INSTANCE_LIFETIME_THRESHOLD;
+
+    let (env, vault, admin, _token) = setup();
+
+    // Advance slightly so TTL is still well above INSTANCE_LIFETIME_THRESHOLD.
+    env.ledger().with_mut(|li| {
+        li.sequence_number += 10;
+    });
+
+    let ttl_before = env.as_contract(&vault.address, || env.storage().instance().get_ttl());
+    assert!(ttl_before >= INSTANCE_LIFETIME_THRESHOLD);
+
+    let _ = vault.total_assets();
+    let _ = vault.balance_of(&admin);
+
+    let ttl_after = env.as_contract(&vault.address, || env.storage().instance().get_ttl());
+    assert_eq!(ttl_after, ttl_before);
+}

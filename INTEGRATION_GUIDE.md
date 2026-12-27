@@ -1,5 +1,85 @@
 # Aura Vault Protocol - Technical Integration Guide
 
+## Portfolio reads and public history
+
+Use the signed-in subject for positions and an explicit Stellar account
+for public activity. [API mounts](backend/src/index.ts) attach the same
+[public router](backend/src/routes/portfolioHistoryRoutes.ts) twice.
+
+| Method | Full path | Authentication | Pagination | Response units |
+| --- | --- | --- | --- | --- |
+| GET | `/api/v1/user/portfolio` | Bearer token or X-API-Key | page, pageSize | Share and underlying integer strings, numeric APY |
+| GET | `/api/portfolio/:address/history` | Public | page, pageSize | Event amount and shares as raw integer strings |
+| GET | `/api/users/transactions/:address/history` (alias) | Public | page, pageSize | Same event units |
+| GET | `/api/users/transactions?address=G…` | Public | page, pageSize | Same event units |
+| GET | `/api/portfolio?address=G…` (export alias) | Public | page, pageSize | Same event units |
+| GET | `/api/portfolio/:address/totals` | Public | None | Deposit and withdrawal sums in raw amount units |
+| GET | `/api/users/transactions/:address/totals` (alias) | Public | None | Same sums |
+
+Pages start at 1 and default to 20 rows. The [positions handler](backend/src/portfolio.ts)
+caps pageSize at 100. Public lists reject sizes outside 1–100 with 400.
+Filter either list form by `type` (deposit, withdraw, harvest) and inclusive
+ISO dates `dateFrom` and `dateTo`. Aliases `from` and `to` take precedence.
+Paired dates must be ordered and at most 366 days apart. Totals ignore filters.
+Keep strings intact until applying the asset's decimals. The handlers supply
+no decimal scale. Positions currently use a fixed example and sum only the
+returned page. Seeding [history](backend/src/services/portfolioHistoryService.ts)
+does not change positions.
+
+### Local example
+
+Start the API with a disposable migrated PostgreSQL database (including
+`backend/migrations/012_create_vault_events_history.sql`). Use the same
+database for reads and writes. Replace the token with a local access token.
+
+```sh
+base=http://localhost:3001
+token='REPLACE_WITH_ACCESS_TOKEN'
+address=GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "INSERT INTO vault_events_history
+  (address,type,amount,shares,tx_hash,timestamp)
+  VALUES ('$address','deposit',10000000,9000000,'guide-1692','2026-01-01T00:00:00Z')"
+curl -i -H "Authorization: Bearer $token" "$base/api/v1/user/portfolio?page=1&pageSize=20"
+curl -i "$base/api/v1/user/portfolio"
+curl -i "$base/api/portfolio/$address/history?page=1&pageSize=20"
+curl -i "$base/api/users/transactions?address=$address&type=withdraw"
+curl -i "$base/api/portfolio/$address/totals"
+psql "$DATABASE_URL" -c "DELETE FROM vault_events_history WHERE address='$address' AND tx_hash='guide-1692'"
+```
+
+Expected responses in request order on a fresh database follow. IDs,
+subject, contract and timestamps can vary. PostgreSQL BIGSERIAL IDs may
+arrive as strings. The error middleware adds the correlation ID.
+
+```json
+{"userId":"alice","totalBalance":"1050","positions":[{"contractId":"CAURA_VAULT_TESTNET","shares":"1000","underlyingBalance":"1050","apy":8.5,"yieldEarned":"50"}],"pagination":{"page":1,"pageSize":20,"total":1}}
+```
+
+A missing token returns HTTP 401. All other examples expect HTTP 200.
+
+```json
+{"error":"Missing token","meta":{"correlationId":"example-id"}}
+```
+
+History returns one deposit.
+
+```json
+{"success":true,"data":[{"id":"1","address":"GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF","type":"deposit","amount":"10000000","shares":"9000000","tx_hash":"guide-1692","timestamp":"2026-01-01T00:00:00.000Z"}],"pagination":{"page":1,"pageSize":20,"total":1,"totalPages":1,"hasNext":false,"hasPrev":false},"meta":{"timestamp":"2026-01-02T00:00:00.000Z"}}
+```
+
+The withdrawal filter returns an empty page.
+
+```json
+{"success":true,"data":[],"pagination":{"page":1,"pageSize":20,"total":0,"totalPages":0,"hasNext":false,"hasPrev":false},"meta":{"timestamp":"2026-01-02T00:00:00.000Z"}}
+```
+
+Totals exclude harvest events and default each missing sum to "0".
+
+```json
+{"totalDeposited":"10000000","totalWithdrawn":"0"}
+```
+
+
 ## Table of Contents
 1. [API Overview](#api-overview)
 2. [Smart Contract Interaction](#smart-contract-interaction)
