@@ -15,6 +15,9 @@ jobs:
     name: Rust Smart Contract Tests
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    permissions:
+      contents: read
+      attestations: read
     defaults:
       run:
         working-directory: aura-vault
@@ -66,16 +69,11 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v6
-        with:
-          version: 10
-
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: npm ci
 
       - name: Run UI tests
-        run: pnpm test -- --reporter=verbose 2>&1 | tee ../test-results-ui.txt
+        run: npm test -- --reporter=verbose 2>&1 | tee ../test-results-ui.txt
 
       - name: Upload UI test results
         if: always()

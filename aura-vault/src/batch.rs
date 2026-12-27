@@ -62,10 +62,10 @@ pub fn deposit(env: &Env, caller: &Address, amounts: Vec<i128>) -> Result<Vec<i1
     crate::strategy::deposit(env, &token, total_amount)?;
 
     let total_minted = running_shares.checked_sub(get_total_shares(env)).ok_or(VaultError::MathOverflow)?;
-    let new_balance = get_balance(env, caller).checked_add(total_minted).ok_or(VaultError::MathOverflow)?;
+    let prior_shares = get_balance(env, caller);
+    let new_balance = prior_shares.checked_add(total_minted).ok_or(VaultError::MathOverflow)?;
+    crate::settle_user_yield(env, caller, prior_shares)?;
     set_balance(env, caller, new_balance);
-    storage::set_user_checkpoint(env, caller, storage::get_cumulative_yps(env));
-    storage::set_user_pending_yield(env, caller, storage::get_user_pending_yield(env, caller));
     set_total_shares(env, running_shares);
     set_total_deposited(env, running_assets);
     storage::bump_persistent(env, caller);
@@ -116,11 +116,10 @@ pub fn withdraw(env: &Env, caller: &Address, shares: Vec<i128>) -> Result<Vec<i1
     crate::strategy::ensure_liquidity(env, &token, total_redeemed)?;
 
     // Checks and all payout calculations are complete before state changes.
+    crate::settle_user_yield(env, caller, user_balance)?;
     set_balance(env, caller, user_balance.checked_sub(total_burned).ok_or(VaultError::MathOverflow)?);
     set_total_shares(env, running_shares);
     set_total_deposited(env, running_assets);
-    storage::set_user_checkpoint(env, caller, storage::get_cumulative_yps(env));
-    storage::set_user_pending_yield(env, caller, storage::get_user_pending_yield(env, caller));
     storage::bump_persistent(env, caller);
     storage::bump_instance(env);
     let before = token.balance(&vault_address);
