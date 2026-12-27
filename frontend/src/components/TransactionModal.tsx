@@ -89,6 +89,7 @@ function Spinner() {
 export default function TransactionModal({
   type,
   balance,
+  sharePrice = "1.0",
   initialAmount,
   sharePrice = "1.0",
   onClose,
@@ -108,14 +109,14 @@ export default function TransactionModal({
   const [status,       setStatus]       = useState<TxStatus>("idle");
   const [txHash,       setTxHash]       = useState("");
   const [txError,      setTxError]      = useState("");
-  const [gasEstimate,  setGasEstimate]  = useState<GasEstimate | null>(null);
-  const [gasLoading,   setGasLoading]   = useState(false);
   const [retryCount,   setRetryCount]   = useState(0);
   // Controls CSS exit animation before unmounting
   const [closing,      setClosing]      = useState(false);
 
   const inputRef      = useRef<HTMLInputElement>(null);
   const sheetRef      = useRef<HTMLDivElement>(null);
+  const { info, txSuccess, error: toastError } = useToast();
+  const headingRef = useRef<HTMLHeadingElement>(null);
   const titleId       = useRef(`tx-modal-title-${Math.random().toString(36).slice(2)}`);
 
   // ── Touch / swipe-down state ─────────────────────────────────────────────
@@ -277,7 +278,6 @@ export default function TransactionModal({
 
   async function handleNext() {
     if (step === 1 && validateAmount() && validateRecipient()) {
-      await estimateGas(amount);
       setStep(2);
     } else if (step === 2) {
       setStep(3);
@@ -407,6 +407,8 @@ export default function TransactionModal({
         <div className="relative flex items-center px-5 pt-3 pb-4 sm:pt-5">
           <h2
             id={titleId.current}
+            ref={headingRef}
+            tabIndex={-1}
             className="text-lg font-semibold text-zinc-900 dark:text-zinc-50"
           >
             {label}

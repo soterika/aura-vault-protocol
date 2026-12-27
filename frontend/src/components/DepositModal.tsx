@@ -345,6 +345,9 @@ export function DepositModal({
       {step === 2 && (
         <PreSignBreakdown
           type="deposit"
+          assetUnit="USDC"
+          shareUnit="aUSDC"
+          estimatedReceipt={estimatedShares}
           amount={amount}
           onCancel={() => setStep(1)}
           onProceed={requestConfirmOrSubmit}
