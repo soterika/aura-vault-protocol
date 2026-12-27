@@ -29,6 +29,7 @@
 //! [`VaultError::BalanceMismatch`]: crate::VaultError::BalanceMismatch
 //! [`VaultError::ZeroAmount`]: crate::VaultError::ZeroAmount
 #![no_std]
+#![allow(unused_variables)]
 
 mod batch;
 mod errors;
@@ -3710,7 +3711,7 @@ impl AuraVault {
     }
 
     // -----------------------------------------------------------------------
-    // Governance Methods
+    // Governance methods
     // -----------------------------------------------------------------------
 
     /// Create a governance proposal to replace the admin address.
