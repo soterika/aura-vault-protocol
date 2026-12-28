@@ -12,11 +12,11 @@
     "test": "jest"
   },
   "dependencies": {
-    "@react-navigation/native": "^7.5.4",
-    "@react-navigation/native-stack": "^7.21.3",
-    "@tanstack/react-query": "^5.108.8",
-    "expo": "~58.1.4",
-    "expo-linking": "~58.0.17",
+    "@react-navigation/native": "^7.5.5",
+    "@react-navigation/native-stack": "^7.22.0",
+    "@tanstack/react-query": "^5.108.9",
+    "expo": "~58.1.5",
+    "expo-linking": "~58.0.18",
     "expo-local-authentication": "~58.0.3",
     "expo-notifications": "~58.1.12",
     "expo-secure-store": "~58.0.4",
@@ -29,7 +29,7 @@
     "@testing-library/react-native": "~14.1.1",
     "@types/react": "^19.3.4",
     "jest": "^30.5.2",
-    "jest-expo": "~58.0.17",
+    "jest-expo": "~58.0.18",
     "react-test-renderer": "19.3.1",
     "typescript": "~5.7.0"
   },
