@@ -1,8 +1,10 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import express from "express";
 import request from "supertest";
 import portfolioRouter, {
   clearPortfolioCache,
+  getPortfolioCacheSize,
+  PORTFOLIO_CACHE_MAX_ENTRIES,
   setPortfolioLoader,
 } from "./portfolio.js";
 import { generateTokens } from "./auth.js";
@@ -160,12 +162,17 @@ describe("User Portfolio API", () => {
   it("coalesces ten parallel cold-cache reads into one query", async () => {
     let queryCount = 0;
     let releaseRead!: () => void;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
     const gate = new Promise<void>((resolve) => {
       releaseRead = resolve;
     });
 
     setPortfolioLoader(async (userId, page, pageSize) => {
       queryCount += 1;
+      markStarted();
       await gate;
       return {
         userId,
@@ -180,12 +187,14 @@ describe("User Portfolio API", () => {
         .get("/api/v1/user/portfolio?page=1&pageSize=20")
         .set("Authorization", `Bearer ${accessToken}`)
     );
+    const responsesPromise = Promise.all(requests);
 
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await started;
+    await new Promise((resolve) => setTimeout(resolve, 50));
     expect(queryCount).toBe(1);
 
     releaseRead();
-    const responses = await Promise.all(requests);
+    const responses = await responsesPromise;
 
     expect(queryCount).toBe(1);
     for (const res of responses) {
@@ -198,6 +207,10 @@ describe("User Portfolio API", () => {
   it("removes pending entry on failure so the next request retries", async () => {
     let queryCount = 0;
     let rejectRead!: (err: Error) => void;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
     const gate = new Promise<never>((_, reject) => {
       rejectRead = reject;
     });
@@ -205,6 +218,7 @@ describe("User Portfolio API", () => {
     setPortfolioLoader(async (userId, page, pageSize) => {
       queryCount += 1;
       if (queryCount === 1) {
+        markStarted();
         return gate;
       }
       return {
@@ -220,12 +234,14 @@ describe("User Portfolio API", () => {
         .get("/api/v1/user/portfolio")
         .set("Authorization", `Bearer ${accessToken}`)
     );
+    const failedResponsesPromise = Promise.all(firstBatch);
 
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await started;
+    await new Promise((resolve) => setTimeout(resolve, 50));
     expect(queryCount).toBe(1);
 
     rejectRead(new Error("db connection lost"));
-    const failedResponses = await Promise.all(firstBatch);
+    const failedResponses = await failedResponsesPromise;
     for (const res of failedResponses) {
       expect(res.status).toBe(500);
     }
@@ -273,5 +289,61 @@ describe("User Portfolio API", () => {
     expect(u1p20.body.userId).toBe("test-user-001");
     expect(u2p20.body.userId).toBe("test-user-002");
     expect(u1p10.body.pagination.pageSize).toBe(10);
+  });
+
+  it("caps retained cache entries and reclaims expired pages", async () => {
+    vi.useFakeTimers();
+    try {
+      const otherTokens = await generateTokens(
+        "test-user-002",
+        "test-device-002",
+        "free"
+      );
+
+      const perUserPages = Math.floor(PORTFOLIO_CACHE_MAX_ENTRIES / 2) + 10;
+
+      for (let page = 1; page <= perUserPages; page++) {
+        const res1 = await request(app)
+          .get(`/api/v1/user/portfolio?page=${page}&pageSize=10`)
+          .set("Authorization", `Bearer ${accessToken}`);
+        expect(res1.status).toBe(200);
+        expect(res1.headers["x-cache"]).toBe("MISS");
+
+        const res2 = await request(app)
+          .get(`/api/v1/user/portfolio?page=${page}&pageSize=10`)
+          .set("Authorization", `Bearer ${otherTokens.accessToken}`);
+        expect(res2.status).toBe(200);
+        expect(res2.headers["x-cache"]).toBe("MISS");
+      }
+
+      expect(getPortfolioCacheSize()).toBeLessThanOrEqual(
+        PORTFOLIO_CACHE_MAX_ENTRIES
+      );
+
+      // Earliest entry should have been deterministically evicted
+      const evictedRes = await request(app)
+        .get("/api/v1/user/portfolio?page=1&pageSize=10")
+        .set("Authorization", `Bearer ${accessToken}`);
+      expect(evictedRes.status).toBe(200);
+      expect(evictedRes.headers["x-cache"]).toBe("MISS");
+
+      // Advance clock past TTL (30_000ms) and verify expired entries are reclaimed on write
+      vi.advanceTimersByTime(31_000);
+
+      const freshRes = await request(app)
+        .get("/api/v1/user/portfolio?page=999&pageSize=10")
+        .set("Authorization", `Bearer ${accessToken}`);
+      expect(freshRes.status).toBe(200);
+      expect(freshRes.headers["x-cache"]).toBe("MISS");
+      expect(getPortfolioCacheSize()).toBe(1);
+
+      const expiredAfterTtl = await request(app)
+        .get(`/api/v1/user/portfolio?page=${perUserPages}&pageSize=10`)
+        .set("Authorization", `Bearer ${otherTokens.accessToken}`);
+      expect(expiredAfterTtl.status).toBe(200);
+      expect(expiredAfterTtl.headers["x-cache"]).toBe("MISS");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -205,6 +205,8 @@ Reviewers must verify the changelog entry as part of the PR review.
 - **Stellar deployment instructions** — require Stellar CLI v21.3.0+, use the `stellar` command and `--source` identity syntax, and reject older CLI versions in deployment scripts.
 
 ### Fixed
+- Bounded portfolio page cache memory by reclaiming expired entries on write and deterministically evicting oldest entries (#1664).
+- Added stage diagnostics, elapsed timing, tool versions, log redaction, and incident summary links to the consolidated weekly backup restore workflow (#1670, #1671).
 - Mobile navigation now reserves space for device insets and wrapped labels so the final action stays reachable (#1689).
 
 ### Security
